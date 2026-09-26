@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Context Matters",
+  "version": "0.1.0",
+  "identifier": "dev.contextmatters.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Context Matters",
+        "width": 1000,
+        "height": 700,
+        "minWidth": 360,
+        "minHeight": 560,
+        "center": true
+      },
+      {
+        "label": "quick",
+        "title": "Context Matters",
+        "url": "index.html?view=quick",
+        "width": 360,
+        "height": 285,
+        "visible": false,
+        "center": true,
+        "decorations": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": true
+      }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "app"],
+    "macOS": { "minimumSystemVersion": "12.0" }
+  }
+}

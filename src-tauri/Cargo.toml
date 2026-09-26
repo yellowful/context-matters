@@ -1,0 +1,29 @@
+[package]
+name = "context-matters"
+version = "0.1.0"
+description = "A local, read-only Codex context monitor"
+authors = ["Context Matters contributors"]
+edition = "2021"
+
+[lib]
+name = "context_matters_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.5.6", features = [] }
+
+[dependencies]
+chrono = { version = "0.4.42", features = ["serde"] }
+dirs = "6.0.0"
+notify = "8.2.0"
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+tauri = { version = "2.11.1", features = ["tray-icon"] }
+tauri-plugin-dialog = "2.4.0"
+thiserror = "2.0.17"
+walkdir = "2.5.0"
+
+[dev-dependencies]
+tempfile = "3.23.0"
+

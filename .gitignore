@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+
+# Frontend build output and caches
+dist/
+.vite/
+*.tsbuildinfo
+
+# Rust / Tauri build output
+src-tauri/target/
+
+# Tests and coverage
+coverage/
+.nyc_output/
+
+# Local environment files (keep shareable examples)
+.env
+.env.local
+.env.*.local
+!.env.example
+!.env.*.example
+
+# Local application data and conversation exports
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+docs/ChatGPT-*.md
+
+# Crash reports and signing credentials
+*.crash
+*.ips
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
