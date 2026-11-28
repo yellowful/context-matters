@@ -1,4 +1,44 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    #[default]
+    Codex,
+    Antigravity,
+}
+
+impl SourceKind {
+    pub const ALL: [SourceKind; 2] = [SourceKind::Codex, SourceKind::Antigravity];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::Codex => "codex",
+            SourceKind::Antigravity => "antigravity",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            SourceKind::Codex => "Codex",
+            SourceKind::Antigravity => "Antigravity",
+        }
+    }
+
+    pub fn default_root_hint(self) -> &'static str {
+        match self {
+            SourceKind::Codex => "~/.codex",
+            SourceKind::Antigravity => "~/.gemini/antigravity",
+        }
+    }
+}
+
+impl fmt::Display for SourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -13,6 +53,10 @@ pub enum Quality {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: String,
+    #[serde(default)]
+    pub source: SourceKind,
+    #[serde(default)]
+    pub model: Option<String>,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub project: Option<String>,
@@ -59,16 +103,42 @@ pub enum SourceState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
-    pub source_root: Option<String>,
+    #[serde(default)]
+    pub active_source: SourceKind,
+    #[serde(default, alias = "sourceRoot")]
+    pub codex_root: Option<String>,
+    #[serde(default)]
+    pub antigravity_root: Option<String>,
     pub pinned_thread_id: Option<String>,
+    #[serde(default)]
+    pub pinned_source: Option<SourceKind>,
     pub theme: Theme,
+}
+
+impl Preferences {
+    pub fn root_for(&self, source: SourceKind) -> Option<&str> {
+        match source {
+            SourceKind::Codex => self.codex_root.as_deref(),
+            SourceKind::Antigravity => self.antigravity_root.as_deref(),
+        }
+    }
+
+    pub fn set_root_for(&mut self, source: SourceKind, root: Option<String>) {
+        match source {
+            SourceKind::Codex => self.codex_root = root,
+            SourceKind::Antigravity => self.antigravity_root = root,
+        }
+    }
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            source_root: None,
+            active_source: SourceKind::Codex,
+            codex_root: None,
+            antigravity_root: None,
             pinned_thread_id: None,
+            pinned_source: None,
             theme: Theme::System,
         }
     }

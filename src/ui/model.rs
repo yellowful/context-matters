@@ -1,5 +1,5 @@
 use context_matters::{
-    domain::{Preferences, SourceState, SourceStatus, Theme, ThreadSummary},
+    domain::{Preferences, SourceKind, SourceState, SourceStatus, Theme, ThreadSummary},
     runtime::{AppState, RuntimeEvent},
 };
 use gpui::{Context, EventEmitter};
@@ -43,6 +43,10 @@ impl MonitorModel {
         }
     }
 
+    pub fn active_source(&self) -> SourceKind {
+        self.preferences.active_source
+    }
+
     pub fn selected_thread(&self) -> Option<&ThreadSummary> {
         let id = self.selected_id.as_deref()?;
         self.threads.iter().find(|t| t.id == id)
@@ -50,6 +54,11 @@ impl MonitorModel {
 
     pub fn pinned_thread(&self) -> Option<ThreadSummary> {
         self.state.pinned_thread()
+    }
+
+    pub fn is_pinned(&self, source: SourceKind, thread_id: &str) -> bool {
+        self.preferences.pinned_thread_id.as_deref() == Some(thread_id)
+            && self.preferences.pinned_source.unwrap_or(SourceKind::Codex) == source
     }
 
     pub fn is_not_configured(&self) -> bool {
@@ -79,24 +88,56 @@ impl MonitorModel {
 
     pub fn handle_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
         match event {
-            RuntimeEvent::SourceStatusChanged(status) => {
-                if status.revision >= self.status.revision {
+            RuntimeEvent::SourceStatusChanged { source, status } => {
+                if source == self.active_source() && status.revision >= self.status.revision {
                     self.loading = matches!(status.state, SourceState::Indexing);
                     self.status = status;
                 }
                 cx.emit(ModelChanged::Updated);
                 cx.notify();
             }
-            RuntimeEvent::ThreadsInvalidated { .. } | RuntimeEvent::SnapshotUpdated { .. } => {
-                self.reload_threads(cx);
+            RuntimeEvent::ThreadsInvalidated { source, .. }
+            | RuntimeEvent::SnapshotUpdated { source, .. } => {
+                if source == self.active_source() {
+                    self.reload_threads(cx);
+                } else {
+                    cx.emit(ModelChanged::Updated);
+                    cx.notify();
+                }
             }
             RuntimeEvent::PreferencesUpdated(prefs) => {
+                let source_changed = prefs.active_source != self.preferences.active_source;
                 let theme = prefs.theme.clone();
                 self.preferences = prefs;
+                if source_changed {
+                    let snapshot = self.state.snapshot();
+                    self.status = snapshot.status;
+                    self.loading = matches!(self.status.state, SourceState::Indexing);
+                    self.selected_id = None;
+                    self.reload_threads(cx);
+                }
                 cx.emit(ModelChanged::ThemeChanged(theme));
                 cx.notify();
             }
         }
+    }
+
+    pub fn set_active_source(&mut self, source: SourceKind, cx: &mut Context<Self>) {
+        if self.active_source() == source {
+            return;
+        }
+        if let Err(err) = self.state.set_active_source(source) {
+            self.error = Some(err.message);
+            cx.notify();
+            return;
+        }
+        self.preferences.active_source = source;
+        let snapshot = self.state.snapshot_for(source);
+        self.status = snapshot.status;
+        self.loading = matches!(self.status.state, SourceState::Indexing);
+        self.selected_id = None;
+        self.error = None;
+        self.reload_threads(cx);
     }
 
     pub fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
@@ -129,19 +170,20 @@ impl MonitorModel {
     }
 
     pub fn toggle_pin(&mut self, thread_id: String, cx: &mut Context<Self>) {
-        let next = if self.preferences.pinned_thread_id.as_deref() == Some(thread_id.as_str()) {
-            None
+        let source = self.active_source();
+        let (next_source, next_id) = if self.is_pinned(source, &thread_id) {
+            (None, None)
         } else {
-            Some(thread_id)
+            (Some(source), Some(thread_id))
         };
-        if let Err(err) = self.state.set_pinned_thread(next) {
+        if let Err(err) = self.state.set_pinned_thread(next_source, next_id) {
             self.error = Some(err.message);
             cx.notify();
         }
     }
 
     pub fn unpin(&mut self, cx: &mut Context<Self>) {
-        if let Err(err) = self.state.set_pinned_thread(None) {
+        if let Err(err) = self.state.set_pinned_thread(None, None) {
             self.error = Some(err.message);
             cx.notify();
         }
@@ -155,10 +197,11 @@ impl MonitorModel {
     }
 
     pub fn set_source_root(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let source = self.active_source();
         self.loading = true;
         self.settings_open = false;
         cx.notify();
-        match self.state.set_source_root(path) {
+        match self.state.set_source_root(source, path) {
             Ok(status) => {
                 self.status = status;
                 self.query.clear();
@@ -174,12 +217,13 @@ impl MonitorModel {
     }
 
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        let source = self.active_source();
         self.loading = true;
         cx.notify();
         let state = self.state.clone();
         cx.background_executor()
             .spawn(async move {
-                let _ = state.rescan_and_publish();
+                let _ = state.rescan_and_publish(source);
             })
             .detach();
     }

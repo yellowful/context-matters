@@ -1,11 +1,15 @@
 use crate::{
-    domain::{AppError, Preferences, SourceState, SourceStatus, Theme, ThreadPage, ThreadSummary},
+    domain::{
+        AppError, Preferences, SourceKind, SourceState, SourceStatus, Theme, ThreadPage,
+        ThreadSummary,
+    },
     index::Store,
-    sources::scan_source,
+    sources::{scan_source, watch_path},
 };
 use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
+    collections::HashMap,
     fs,
     path::PathBuf,
     sync::{mpsc, Arc, Mutex, RwLock},
@@ -14,9 +18,18 @@ use std::{
 
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
-    SourceStatusChanged(SourceStatus),
-    ThreadsInvalidated { revision: u64 },
-    SnapshotUpdated { revision: u64 },
+    SourceStatusChanged {
+        source: SourceKind,
+        status: SourceStatus,
+    },
+    ThreadsInvalidated {
+        source: SourceKind,
+        revision: u64,
+    },
+    SnapshotUpdated {
+        source: SourceKind,
+        revision: u64,
+    },
     PreferencesUpdated(Preferences),
 }
 
@@ -29,9 +42,9 @@ pub struct AppState {
 
 pub struct Inner {
     pub(crate) store: Store,
-    pub(crate) data: RwLock<Snapshot>,
+    pub(crate) data: RwLock<HashMap<SourceKind, Snapshot>>,
     pub(crate) preferences: RwLock<Preferences>,
-    watcher: Mutex<Option<RecommendedWatcher>>,
+    watchers: Mutex<HashMap<SourceKind, RecommendedWatcher>>,
     on_event: EventSink,
 }
 
@@ -45,40 +58,56 @@ impl AppState {
     pub fn new(
         store: Store,
         preferences: Preferences,
-        cached_threads: Vec<ThreadSummary>,
+        mut cached_threads: HashMap<SourceKind, Vec<ThreadSummary>>,
         on_event: EventSink,
     ) -> Self {
-        let configured = preferences.source_root.is_some();
-        let status = SourceStatus {
-            root: preferences.source_root.clone(),
-            state: if configured {
-                SourceState::Indexing
-            } else {
-                SourceState::NotConfigured
-            },
-            thread_count: cached_threads.len(),
-            scanned_files: 0,
-            unreadable_files: 0,
-            last_scan_at: None,
-            message: None,
-            revision: 0,
-        };
+        let mut data = HashMap::new();
+        for source in SourceKind::ALL {
+            let root = preferences.root_for(source).map(str::to_owned);
+            let threads = cached_threads.remove(&source).unwrap_or_default();
+            let status = SourceStatus {
+                state: if root.is_some() {
+                    SourceState::Indexing
+                } else {
+                    SourceState::NotConfigured
+                },
+                root,
+                thread_count: threads.len(),
+                scanned_files: 0,
+                unreadable_files: 0,
+                last_scan_at: None,
+                message: None,
+                revision: 0,
+            };
+            data.insert(source, Snapshot { status, threads });
+        }
         Self {
             inner: Arc::new(Inner {
                 store,
-                data: RwLock::new(Snapshot {
-                    status,
-                    threads: cached_threads,
-                }),
+                data: RwLock::new(data),
                 preferences: RwLock::new(preferences),
-                watcher: Mutex::new(None),
+                watchers: Mutex::new(HashMap::new()),
                 on_event,
             }),
         }
     }
 
+    pub fn active_source(&self) -> SourceKind {
+        self.preferences().active_source
+    }
+
     pub fn snapshot(&self) -> Snapshot {
-        self.inner.data.read().expect("state lock poisoned").clone()
+        self.snapshot_for(self.active_source())
+    }
+
+    pub fn snapshot_for(&self, source: SourceKind) -> Snapshot {
+        self.inner
+            .data
+            .read()
+            .expect("state lock poisoned")
+            .get(&source)
+            .cloned()
+            .expect("all sources initialized")
     }
 
     pub fn preferences(&self) -> Preferences {
@@ -98,6 +127,16 @@ impl AppState {
             .expect("preferences lock poisoned") = preferences.clone();
         (self.inner.on_event)(RuntimeEvent::PreferencesUpdated(preferences));
         Ok(())
+    }
+
+    pub fn set_active_source(&self, source: SourceKind) -> Result<Preferences, AppError> {
+        let mut preferences = self.preferences();
+        if preferences.active_source == source {
+            return Ok(preferences);
+        }
+        preferences.active_source = source;
+        self.set_preferences(preferences.clone())?;
+        Ok(preferences)
     }
 
     pub fn list_threads(
@@ -137,6 +176,12 @@ impl AppState {
                         .unwrap_or_default()
                         .to_lowercase()
                         .contains(&query)
+                    || thread
+                        .model
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&query)
             })
             .collect();
         let items = matches.iter().skip(offset).take(limit).cloned().collect();
@@ -148,16 +193,22 @@ impl AppState {
         })
     }
 
-    pub fn get_thread_snapshot(&self, thread_id: &str) -> Option<ThreadSummary> {
-        self.snapshot()
+    pub fn get_thread_snapshot(
+        &self,
+        source: SourceKind,
+        thread_id: &str,
+    ) -> Option<ThreadSummary> {
+        self.snapshot_for(source)
             .threads
             .into_iter()
             .find(|thread| thread.id == thread_id)
     }
 
     pub fn pinned_thread(&self) -> Option<ThreadSummary> {
-        let pinned_id = self.preferences().pinned_thread_id?;
-        self.get_thread_snapshot(&pinned_id)
+        let prefs = self.preferences();
+        let pinned_id = prefs.pinned_thread_id?;
+        let source = prefs.pinned_source.unwrap_or(SourceKind::Codex);
+        self.get_thread_snapshot(source, &pinned_id)
     }
 
     pub fn pinned_percent_label(&self) -> Option<String> {
@@ -166,23 +217,32 @@ impl AppState {
             .map(|percent| format!("{percent:.0}%"))
     }
 
-    pub fn set_source_root(&self, path: PathBuf) -> Result<SourceStatus, AppError> {
+    pub fn set_source_root(
+        &self,
+        source: SourceKind,
+        path: PathBuf,
+    ) -> Result<SourceStatus, AppError> {
         if !path.is_absolute() {
             return Err(AppError::new("invalid_source", "資料目錄必須是絕對路徑。"));
         }
         let canonical = fs::canonicalize(&path)
             .map_err(|_| AppError::new("source_unreadable", "資料目錄不存在或無法讀取。"))?;
-        scan_source(&canonical)?;
+        scan_source(source, &canonical)?;
         let mut preferences = self.preferences();
-        preferences.source_root = Some(canonical.to_string_lossy().into_owned());
+        preferences.set_root_for(source, Some(canonical.to_string_lossy().into_owned()));
         self.set_preferences(preferences)?;
-        self.rescan_and_publish()?;
-        self.start_watcher()?;
-        Ok(self.snapshot().status)
+        self.rescan_and_publish(source)?;
+        self.start_watcher(source)?;
+        Ok(self.snapshot_for(source).status)
     }
 
-    pub fn set_pinned_thread(&self, thread_id: Option<String>) -> Result<Preferences, AppError> {
+    pub fn set_pinned_thread(
+        &self,
+        source: Option<SourceKind>,
+        thread_id: Option<String>,
+    ) -> Result<Preferences, AppError> {
         let mut preferences = self.preferences();
+        preferences.pinned_source = if thread_id.is_some() { source } else { None };
         preferences.pinned_thread_id = thread_id;
         self.set_preferences(preferences.clone())?;
         Ok(preferences)
@@ -195,22 +255,22 @@ impl AppState {
         Ok(preferences)
     }
 
-    pub fn rescan_and_publish(&self) -> Result<(), AppError> {
-        rescan_inner(&self.inner)
+    pub fn rescan_and_publish(&self, source: SourceKind) -> Result<(), AppError> {
+        rescan_inner(&self.inner, source)
     }
 
-    pub fn start_watcher(&self) -> Result<(), AppError> {
+    pub fn start_watcher(&self, source: SourceKind) -> Result<(), AppError> {
         let inner = Arc::clone(&self.inner);
-        let source = inner
+        let root = inner
             .preferences
             .read()
             .expect("preferences lock poisoned")
-            .source_root
-            .clone();
-        let Some(source) = source else {
+            .root_for(source)
+            .map(PathBuf::from);
+        let Some(root) = root else {
             return Ok(());
         };
-        let watch_path = PathBuf::from(source).join("sessions");
+        let target = watch_path(source, &root);
         let (sender, receiver) = mpsc::channel::<()>();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -220,9 +280,13 @@ impl AppState {
             })
             .map_err(|error| AppError::new("watcher_error", error.to_string()))?;
         watcher
-            .watch(&watch_path, RecursiveMode::Recursive)
+            .watch(&target, RecursiveMode::Recursive)
             .map_err(|error| AppError::new("watcher_error", error.to_string()))?;
-        *inner.watcher.lock().expect("watcher lock poisoned") = Some(watcher);
+        inner
+            .watchers
+            .lock()
+            .expect("watcher lock poisoned")
+            .insert(source, watcher);
 
         std::thread::spawn(move || {
             while receiver.recv().is_ok() {
@@ -232,73 +296,78 @@ impl AppState {
                         break;
                     }
                 }
-                let _ = rescan_inner(&inner);
+                let _ = rescan_inner(&inner, source);
             }
         });
         Ok(())
     }
 }
 
-fn rescan_inner(inner: &Arc<Inner>) -> Result<(), AppError> {
-    let source = inner
+fn rescan_inner(inner: &Arc<Inner>, source: SourceKind) -> Result<(), AppError> {
+    let root_str = inner
         .preferences
         .read()
         .expect("preferences lock poisoned")
-        .source_root
-        .clone();
-    let Some(source) = source else {
+        .root_for(source)
+        .map(str::to_owned);
+    let Some(root_str) = root_str else {
         return Err(AppError::new("source_not_configured", "尚未設定資料來源。"));
     };
-    let root = PathBuf::from(&source);
+    let root = PathBuf::from(&root_str);
     {
         let mut data = inner.data.write().expect("state lock poisoned");
-        data.status.state = SourceState::Indexing;
-        data.status.message = None;
-        data.status.revision += 1;
-        (inner.on_event)(RuntimeEvent::SourceStatusChanged(data.status.clone()));
+        let snapshot = data.get_mut(&source).expect("source initialized");
+        snapshot.status.state = SourceState::Indexing;
+        snapshot.status.message = None;
+        snapshot.status.revision += 1;
+        let status = snapshot.status.clone();
+        drop(data);
+        (inner.on_event)(RuntimeEvent::SourceStatusChanged { source, status });
     }
 
-    match scan_source(&root) {
+    match scan_source(source, &root) {
         Ok(result) => {
-            let current_source = inner
+            let current_root = inner
                 .preferences
                 .read()
                 .expect("preferences lock poisoned")
-                .source_root
-                .clone();
-            if current_source.as_deref() != Some(source.as_str()) {
+                .root_for(source)
+                .map(str::to_owned);
+            if current_root.as_deref() != Some(root_str.as_str()) {
                 return Ok(());
             }
-            inner.store.replace_threads(&result.threads)?;
+            inner.store.replace_threads(source, &result.threads)?;
             let mut data = inner.data.write().expect("state lock poisoned");
-            data.threads = result.threads;
-            data.status = SourceStatus {
-                root: Some(source),
+            let snapshot = data.get_mut(&source).expect("source initialized");
+            snapshot.threads = result.threads;
+            snapshot.status = SourceStatus {
+                root: Some(root_str),
                 state: SourceState::Ready,
-                thread_count: data.threads.len(),
+                thread_count: snapshot.threads.len(),
                 scanned_files: result.scanned_files,
                 unreadable_files: result.unreadable_files,
                 last_scan_at: Some(Utc::now().to_rfc3339()),
                 message: (result.unreadable_files > 0)
-                    .then(|| "部分 rollout 無法讀取，其餘資料仍可使用。".to_owned()),
-                revision: data.status.revision + 1,
+                    .then(|| "部分對話檔案無法讀取，其餘資料仍可使用。".to_owned()),
+                revision: snapshot.status.revision + 1,
             };
-            let revision = data.status.revision;
-            let status = data.status.clone();
+            let revision = snapshot.status.revision;
+            let status = snapshot.status.clone();
             drop(data);
-            (inner.on_event)(RuntimeEvent::SourceStatusChanged(status));
-            (inner.on_event)(RuntimeEvent::ThreadsInvalidated { revision });
-            (inner.on_event)(RuntimeEvent::SnapshotUpdated { revision });
+            (inner.on_event)(RuntimeEvent::SourceStatusChanged { source, status });
+            (inner.on_event)(RuntimeEvent::ThreadsInvalidated { source, revision });
+            (inner.on_event)(RuntimeEvent::SnapshotUpdated { source, revision });
             Ok(())
         }
         Err(error) => {
             let mut data = inner.data.write().expect("state lock poisoned");
-            data.status.state = SourceState::Error;
-            data.status.message = Some(error.message.clone());
-            data.status.revision += 1;
-            let status = data.status.clone();
+            let snapshot = data.get_mut(&source).expect("source initialized");
+            snapshot.status.state = SourceState::Error;
+            snapshot.status.message = Some(error.message.clone());
+            snapshot.status.revision += 1;
+            let status = snapshot.status.clone();
             drop(data);
-            (inner.on_event)(RuntimeEvent::SourceStatusChanged(status));
+            (inner.on_event)(RuntimeEvent::SourceStatusChanged { source, status });
             Err(error)
         }
     }

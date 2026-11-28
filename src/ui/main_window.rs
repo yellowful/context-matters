@@ -4,7 +4,7 @@ use crate::ui::{
     thread_detail::render_thread_detail,
 };
 use context_matters::{
-    domain::{SourceState, Theme as AppTheme},
+    domain::{SourceKind, SourceState, Theme as AppTheme},
     format::format_percent,
 };
 use gpui::{
@@ -60,11 +60,13 @@ impl MainWindow {
     }
 
     fn choose_source(&mut self, cx: &mut Context<Self>) {
+        let source = self.model.read(cx).active_source();
+        let prompt = format!("選擇 {} 資料目錄", source.display_name());
         let paths_rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("選擇 Codex 資料目錄".into()),
+            prompt: Some(prompt.into()),
         });
         let model = self.model.clone();
         cx.spawn(async move |_this, cx| {
@@ -118,9 +120,11 @@ impl Render for MainWindow {
         let error = model.error.clone();
         let status = model.status.clone();
         let threads = model.threads.clone();
+        let active_source = model.active_source();
         let selected_id = model.selected_id.clone();
         let selected = model.selected_thread().cloned();
         let pinned_id = model.preferences.pinned_thread_id.clone();
+        let pinned_source = model.preferences.pinned_source.unwrap_or(SourceKind::Codex);
         let current_theme = model.preferences.theme.clone();
 
         let status_left = if matches!(status.state, SourceState::Indexing) {
@@ -157,12 +161,9 @@ impl Render for MainWindow {
                                     .text_color(theme.foreground)
                                     .child("Context Matters"),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Codex context monitor"),
-                            ),
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!("{} context monitor", active_source.display_name()),
+                            )),
                     )
                     .child(
                         Button::new("settings-toggle")
@@ -173,6 +174,33 @@ impl Render for MainWindow {
                                 this.model.update(cx, |m, cx| m.toggle_settings(cx));
                             })),
                     ),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().child(source_button(
+                        "source-codex",
+                        "Codex",
+                        active_source == SourceKind::Codex,
+                        cx.listener(|this, _, _, cx| {
+                            this.model
+                                .update(cx, |m, cx| m.set_active_source(SourceKind::Codex, cx));
+                        }),
+                    )))
+                    .child(div().flex_1().child(source_button(
+                        "source-antigravity",
+                        "Antigravity",
+                        active_source == SourceKind::Antigravity,
+                        cx.listener(|this, _, _, cx| {
+                            this.model.update(cx, |m, cx| {
+                                m.set_active_source(SourceKind::Antigravity, cx)
+                            });
+                        }),
+                    ))),
             )
             .when(!no_source, |this| {
                 this.child(
@@ -231,15 +259,20 @@ impl Render for MainWindow {
                     .children(threads.into_iter().map(|thread| {
                         let id = thread.id.clone();
                         let is_selected = selected_id.as_deref() == Some(id.as_str());
-                        let is_pinned = pinned_id.as_deref() == Some(id.as_str());
+                        let is_pinned = pinned_source == active_source
+                            && pinned_id.as_deref() == Some(id.as_str());
                         let title = thread
                             .title
                             .clone()
                             .unwrap_or_else(|| "未命名對話".to_owned());
-                        let project = thread
+                        let subtitle = thread
                             .project
                             .clone()
-                            .unwrap_or_else(|| "未知專案".to_owned());
+                            .or_else(|| thread.model.clone())
+                            .unwrap_or_else(|| match active_source {
+                                SourceKind::Codex => "未知專案".to_owned(),
+                                SourceKind::Antigravity => "Antigravity".to_owned(),
+                            });
                         let percent = format_percent(thread.estimated_percent);
 
                         div()
@@ -287,7 +320,7 @@ impl Render for MainWindow {
                                             .justify_between()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(div().truncate().child(project))
+                                            .child(div().truncate().child(subtitle))
                                             .child(percent),
                                     ),
                             )
@@ -306,13 +339,16 @@ impl Render for MainWindow {
                         .text_xl()
                         .font_bold()
                         .text_color(theme.foreground)
-                        .child("選擇 Codex 資料目錄"),
+                        .child(format!("選擇 {} 資料目錄", active_source.display_name())),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("資料只會在這台 Mac 上以唯讀方式解析。預設通常位於 ~/.codex。"),
+                        .child(format!(
+                            "資料只會在這台 Mac 上以唯讀方式解析。預設通常位於 {}。",
+                            active_source.default_root_hint()
+                        )),
                 )
                 .child(
                     Button::new("choose-source-empty")
@@ -325,7 +361,8 @@ impl Render for MainWindow {
                 .into_any_element()
         } else if let Some(thread) = selected {
             let thread_id = thread.id.clone();
-            let is_pinned = pinned_id.as_deref() == Some(thread_id.as_str());
+            let is_pinned =
+                pinned_source == active_source && pinned_id.as_deref() == Some(thread_id.as_str());
             let model_handle = self.model.clone();
             div()
                 .id("detail-scroll")
@@ -436,7 +473,7 @@ impl Render for MainWindow {
                 .child(
                     Button::new("change-source-dir")
                         .small()
-                        .label("變更資料目錄")
+                        .label(format!("變更 {} 資料目錄", active_source.display_name()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.choose_source(cx);
                         })),
@@ -492,6 +529,24 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::on_close_settings))
             .child(h_flex().size_full().child(sidebar).child(main_pane))
             .children(settings_popover)
+    }
+}
+
+fn source_button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let btn = Button::new(id)
+        .xsmall()
+        .w_full()
+        .label(label)
+        .on_click(on_click);
+    if active {
+        btn.primary()
+    } else {
+        btn.ghost()
     }
 }
 

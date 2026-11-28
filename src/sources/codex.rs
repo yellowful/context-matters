@@ -1,4 +1,7 @@
-use crate::domain::{AppError, Quality, ThreadSummary};
+use crate::{
+    domain::{AppError, Quality, SourceKind, ThreadSummary},
+    sources::ScanResult,
+};
 use serde_json::Value;
 use std::{
     cmp::Ordering,
@@ -8,13 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use walkdir::WalkDir;
-
-#[derive(Debug)]
-pub struct ScanResult {
-    pub threads: Vec<ThreadSummary>,
-    pub scanned_files: usize,
-    pub unreadable_files: usize,
-}
 
 #[derive(Debug, Clone)]
 struct UsageCandidate {
@@ -106,6 +102,8 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
             };
             ThreadSummary {
                 id: builder.id,
+                source: SourceKind::Codex,
+                model: None,
                 title,
                 cwd: builder.cwd,
                 project,

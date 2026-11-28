@@ -1,4 +1,4 @@
-use crate::domain::{AppError, Preferences, Quality, ThreadSummary};
+use crate::domain::{AppError, Preferences, Quality, SourceKind, ThreadSummary};
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
@@ -19,12 +19,15 @@ impl Store {
                id INTEGER PRIMARY KEY CHECK (id = 1),
                payload TEXT NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS threads (
-               id TEXT PRIMARY KEY,
+             CREATE TABLE IF NOT EXISTS threads_v2 (
+               source TEXT NOT NULL,
+               id TEXT NOT NULL,
                payload TEXT NOT NULL,
-               last_event_at TEXT NOT NULL
+               last_event_at TEXT NOT NULL,
+               PRIMARY KEY (source, id)
              );
-             CREATE INDEX IF NOT EXISTS threads_recent ON threads(last_event_at DESC);",
+             CREATE INDEX IF NOT EXISTS threads_v2_recent
+               ON threads_v2(source, last_event_at DESC);",
         )?;
         Ok(store)
     }
@@ -58,11 +61,12 @@ impl Store {
         Ok(())
     }
 
-    pub fn load_threads(&self) -> Result<Vec<ThreadSummary>, AppError> {
+    pub fn load_threads(&self, source: SourceKind) -> Result<Vec<ThreadSummary>, AppError> {
         let connection = self.connection()?;
-        let mut statement = connection
-            .prepare("SELECT payload FROM threads ORDER BY last_event_at DESC, id ASC")?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut statement = connection.prepare(
+            "SELECT payload FROM threads_v2 WHERE source = ?1 ORDER BY last_event_at DESC, id ASC",
+        )?;
+        let rows = statement.query_map([source.as_str()], |row| row.get::<_, String>(0))?;
         let mut threads = Vec::new();
         for row in rows {
             let payload = row?;
@@ -73,17 +77,30 @@ impl Store {
         Ok(threads)
     }
 
-    pub fn replace_threads(&self, threads: &[ThreadSummary]) -> Result<(), AppError> {
+    pub fn replace_threads(
+        &self,
+        source: SourceKind,
+        threads: &[ThreadSummary],
+    ) -> Result<(), AppError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        transaction.execute("DELETE FROM threads", [])?;
+        transaction.execute(
+            "DELETE FROM threads_v2 WHERE source = ?1",
+            [source.as_str()],
+        )?;
         {
-            let mut statement = transaction
-                .prepare("INSERT INTO threads(id, payload, last_event_at) VALUES(?1, ?2, ?3)")?;
+            let mut statement = transaction.prepare(
+                "INSERT INTO threads_v2(source, id, payload, last_event_at) VALUES(?1, ?2, ?3, ?4)",
+            )?;
             for thread in threads {
                 let payload = serde_json::to_string(thread)
                     .map_err(|error| AppError::new("cache_error", error.to_string()))?;
-                statement.execute(params![thread.id, payload, thread.last_event_at])?;
+                statement.execute(params![
+                    source.as_str(),
+                    thread.id,
+                    payload,
+                    thread.last_event_at
+                ])?;
             }
         }
         transaction.commit()?;

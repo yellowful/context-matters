@@ -2,8 +2,10 @@ mod desktop;
 mod ui;
 
 use context_matters::{
+    domain::SourceKind,
     index::Store,
     runtime::{AppState, RuntimeEvent},
+    sources::detect_default_root,
 };
 use desktop::tray::{TrayCommand, TrayController};
 use gpui::{
@@ -13,6 +15,7 @@ use gpui::{
 use gpui_component::Root;
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fs,
     path::PathBuf,
     rc::Rc,
@@ -79,17 +82,23 @@ fn main() {
         .load_preferences()
         .expect("failed to load preferences");
 
-    if preferences.source_root.is_none() {
-        let candidate = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| dirs::home_dir().map(|home| home.join(".codex")));
-        if let Some(candidate) = candidate.filter(|path| path.join("sessions").is_dir()) {
-            preferences.source_root = Some(candidate.to_string_lossy().into_owned());
-            let _ = store.save_preferences(&preferences);
+    let mut prefs_changed = false;
+    for source in SourceKind::ALL {
+        if preferences.root_for(source).is_none() {
+            if let Some(candidate) = detect_default_root(source) {
+                preferences.set_root_for(source, Some(candidate.to_string_lossy().into_owned()));
+                prefs_changed = true;
+            }
         }
     }
+    if prefs_changed {
+        let _ = store.save_preferences(&preferences);
+    }
 
-    let cached = store.load_threads().unwrap_or_default();
+    let mut cached = HashMap::new();
+    for source in SourceKind::ALL {
+        cached.insert(source, store.load_threads(source).unwrap_or_default());
+    }
     let (event_tx, event_rx) = mpsc::channel::<RuntimeEvent>();
     let state = AppState::new(
         store,
@@ -100,12 +109,14 @@ fn main() {
         }),
     );
 
-    if state.preferences().source_root.is_some() {
-        let bg_state = state.clone();
-        std::thread::spawn(move || {
-            let _ = bg_state.rescan_and_publish();
-        });
-        let _ = state.start_watcher();
+    for source in SourceKind::ALL {
+        if state.preferences().root_for(source).is_some() {
+            let bg_state = state.clone();
+            std::thread::spawn(move || {
+                let _ = bg_state.rescan_and_publish(source);
+            });
+            let _ = state.start_watcher(source);
+        }
     }
 
     let app = Application::new();

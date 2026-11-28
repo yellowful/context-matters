@@ -1,5 +1,5 @@
 use context_matters::{
-    domain::{Quality, ThreadSummary},
+    domain::{Quality, SourceKind, ThreadSummary},
     format::{format_number, format_percent, format_time},
 };
 use gpui::{div, prelude::*, px, App, SharedString, Styled, Window};
@@ -128,11 +128,18 @@ pub fn render_thread_detail(
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(format!("Thread ID：{}", thread.id))
-                .child(format!(
-                    "來源：{} 份 rollout · 品質 {}",
-                    thread.rollout_count,
-                    quality_label(&thread.quality)
-                ))
+                .child(match thread.source {
+                    SourceKind::Codex => format!(
+                        "來源：Codex · {} 份 rollout · 品質 {}",
+                        thread.rollout_count,
+                        quality_label(&thread.quality)
+                    ),
+                    SourceKind::Antigravity => format!(
+                        "來源：Antigravity · 模型 {} · 品質 {}",
+                        thread.model.as_deref().unwrap_or("未知"),
+                        quality_label(&thread.quality)
+                    ),
+                })
                 .when(over_window, |this| {
                     this.child(
                         div()

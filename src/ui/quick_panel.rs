@@ -75,7 +75,13 @@ impl Render for QuickPanel {
                                             .text_xs()
                                             .font_semibold()
                                             .text_color(theme.muted_foreground)
-                                            .child("Context Matters"),
+                                            .child(match thread.as_ref() {
+                                                Some(t) => format!(
+                                                    "Context Matters · {}",
+                                                    t.source.display_name()
+                                                ),
+                                                None => "Context Matters".to_owned(),
+                                            }),
                                     )
                                     .child(
                                         div()
