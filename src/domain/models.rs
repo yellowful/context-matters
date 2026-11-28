@@ -382,7 +382,10 @@ mod tests {
 
         let imminent_by_turns = sample_thread(75_000, 100_000, Some(6_000));
         assert_eq!(imminent_by_turns.compact_risk(85.0), CompactRisk::Imminent);
-        assert_eq!(imminent_by_turns.estimated_turns_to_threshold(85.0), Some(2));
+        assert_eq!(
+            imminent_by_turns.estimated_turns_to_threshold(85.0),
+            Some(2)
+        );
 
         let imminent_by_pct = sample_thread(86_000, 100_000, None);
         assert_eq!(imminent_by_pct.compact_risk(85.0), CompactRisk::Imminent);
@@ -405,11 +408,17 @@ mod tests {
         assert_eq!(prefs.active_source, SourceKind::Codex);
 
         assert!(prefs.set_source_enabled(SourceKind::Codex, false));
-        assert_eq!(prefs.enabled_sources_ordered(), vec![SourceKind::Antigravity]);
+        assert_eq!(
+            prefs.enabled_sources_ordered(),
+            vec![SourceKind::Antigravity]
+        );
         assert_eq!(prefs.active_source, SourceKind::Antigravity);
 
         assert!(!prefs.set_source_enabled(SourceKind::Antigravity, false));
-        assert_eq!(prefs.enabled_sources_ordered(), vec![SourceKind::Antigravity]);
+        assert_eq!(
+            prefs.enabled_sources_ordered(),
+            vec![SourceKind::Antigravity]
+        );
 
         assert!(prefs.set_source_enabled(SourceKind::Codex, true));
         assert_eq!(

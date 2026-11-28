@@ -54,6 +54,21 @@ cargo test
 ./scripts/bundle-macos.sh
 ```
 
+## 版本管理與發布
+
+本專案採用 [Semantic Versioning](https://semver.org/)，以 `Cargo.toml` 的 `version` 作為唯一版本來源（GUI 與 macOS `.app` 打包皆自動同步）。完整版本紀錄請見 [CHANGELOG.md](CHANGELOG.md)。
+
+發布新版本：
+
+```bash
+# 先更新 CHANGELOG.md 並提交變更，再執行：
+./scripts/release.sh 0.1.0 --bundle
+```
+
+## 授權條款
+
+本專案採用 [MIT License](LICENSE) 開源授權。
+
 ## 尚未完成
 
 - watcher 目前會在事件合併後重掃摘要，尚未落實逐檔 byte offset 與低頻補掃

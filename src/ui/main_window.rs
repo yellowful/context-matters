@@ -11,15 +11,17 @@ use gpui::{
     actions, div, prelude::*, px, App, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     PathPromptOptions, Render, SharedString, Subscription, Window,
 };
-use std::time::Duration;
 use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex, ActiveTheme, Disableable, Sizable, StyledExt,
 };
+use std::time::Duration;
 
 actions!(main_window, [FocusSearch, CloseSettings]);
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct MainWindow {
     model: Entity<MonitorModel>,
@@ -637,25 +639,22 @@ impl Render for MainWindow {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{} 警戒門檻",
-                                    active_source.display_name()
-                                )),
+                                .child(format!("{} 警戒門檻", active_source.display_name())),
                         )
                         .child({
-                            let presets: [(&'static str, &'static str, f64); 3] = match active_source
-                            {
-                                SourceKind::Codex => [
-                                    ("thr-80", "80%", 80.0),
-                                    ("thr-85", "85%", 85.0),
-                                    ("thr-90", "90%", 90.0),
-                                ],
-                                SourceKind::Antigravity => [
-                                    ("thr-70", "70%", 70.0),
-                                    ("thr-75", "75%", 75.0),
-                                    ("thr-80", "80%", 80.0),
-                                ],
-                            };
+                            let presets: [(&'static str, &'static str, f64); 3] =
+                                match active_source {
+                                    SourceKind::Codex => [
+                                        ("thr-80", "80%", 80.0),
+                                        ("thr-85", "85%", 85.0),
+                                        ("thr-90", "90%", 90.0),
+                                    ],
+                                    SourceKind::Antigravity => [
+                                        ("thr-70", "70%", 70.0),
+                                        ("thr-75", "75%", 75.0),
+                                        ("thr-80", "80%", 80.0),
+                                    ],
+                                };
                             let mut row = h_flex().gap_1();
                             for (id, label, value) in presets {
                                 let active = (compact_threshold - value).abs() < 0.5;
@@ -672,6 +671,18 @@ impl Render for MainWindow {
                             }
                             row
                         }),
+                )
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Context Matters")
+                        .child(format!("v{APP_VERSION}")),
                 )
         });
 

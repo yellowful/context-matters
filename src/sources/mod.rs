@@ -79,8 +79,8 @@ pub(crate) fn normalize_breakdown(
         } else if raw_dynamic == 0 {
             (used_tokens, 0, 0)
         } else {
-            let conv = ((raw_conversation as f64 / raw_dynamic as f64) * used_tokens as f64)
-                .round() as u64;
+            let conv = ((raw_conversation as f64 / raw_dynamic as f64) * used_tokens as f64).round()
+                as u64;
             let conv = conv.min(used_tokens);
             let tools = used_tokens.saturating_sub(conv);
             (0, conv, tools)

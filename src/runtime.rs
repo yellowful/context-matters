@@ -311,8 +311,7 @@ impl AppState {
         }
         if enabled && preferences.root_for(source).is_none() {
             if let Some(candidate) = detect_default_root(source) {
-                preferences
-                    .set_root_for(source, Some(candidate.to_string_lossy().into_owned()));
+                preferences.set_root_for(source, Some(candidate.to_string_lossy().into_owned()));
             }
         }
         let has_root = preferences.root_for(source).is_some();

@@ -172,11 +172,7 @@ impl MonitorModel {
             self.breakdown_key = None;
             return;
         };
-        let key = (
-            thread.source,
-            thread.id.clone(),
-            thread.observed_at.clone(),
-        );
+        let key = (thread.source, thread.id.clone(), thread.observed_at.clone());
         if self.breakdown_key.as_ref() == Some(&key) {
             return;
         }
@@ -256,7 +252,12 @@ impl MonitorModel {
         }
     }
 
-    pub fn set_source_enabled(&mut self, source: SourceKind, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_source_enabled(
+        &mut self,
+        source: SourceKind,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(err) = self.state.set_source_enabled(source, enabled) {
             self.error = Some(err.message);
             cx.notify();

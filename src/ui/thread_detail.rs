@@ -19,6 +19,7 @@ fn quality_label(quality: &Quality) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_thread_detail(
     thread: &ThreadSummary,
     breakdown: Option<&ContextBreakdown>,
