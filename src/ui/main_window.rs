@@ -1,0 +1,510 @@
+use crate::ui::{
+    model::{ModelChanged, MonitorModel},
+    theme::apply_theme,
+    thread_detail::render_thread_detail,
+};
+use context_matters::{
+    domain::{SourceState, Theme as AppTheme},
+    format::format_percent,
+};
+use gpui::{
+    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, PathPromptOptions,
+    Render, SharedString, Subscription, Window,
+};
+use gpui_component::{
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex, ActiveTheme, Disableable, Sizable, StyledExt,
+};
+
+actions!(main_window, [FocusSearch, CloseSettings]);
+
+pub struct MainWindow {
+    model: Entity<MonitorModel>,
+    search_input: Entity<InputState>,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MainWindow {
+    pub fn new(model: Entity<MonitorModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜尋名稱、專案或 ID"));
+        let focus_handle = cx.focus_handle();
+
+        let model_sub = cx.subscribe_in(&model, window, |_this, _model, event, window, cx| {
+            if let ModelChanged::ThemeChanged(theme) = event {
+                apply_theme(theme, Some(window), cx);
+            }
+            cx.notify();
+        });
+
+        let model_for_input = model.clone();
+        let input_sub = cx.subscribe(&search_input, move |_this, input, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                model_for_input.update(cx, |m, cx| m.set_query(value, cx));
+            }
+        });
+
+        let initial_theme = model.read(cx).preferences.theme.clone();
+        apply_theme(&initial_theme, Some(window), cx);
+
+        Self {
+            model,
+            search_input,
+            focus_handle,
+            _subscriptions: vec![model_sub, input_sub],
+        }
+    }
+
+    fn choose_source(&mut self, cx: &mut Context<Self>) {
+        let paths_rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("選擇 Codex 資料目錄".into()),
+        });
+        let model = self.model.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Ok(Ok(Some(paths))) = paths_rx.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = model.update(cx, |m, cx| m.set_source_root(path, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.model
+            .update(cx, |m, cx| m.set_query(String::new(), cx));
+    }
+
+    fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |input, cx| {
+            input.focus(window, cx);
+        });
+    }
+
+    fn on_close_settings(
+        &mut self,
+        _: &CloseSettings,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, |m, cx| m.close_settings(cx));
+    }
+}
+
+impl Focusable for MainWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let model = self.model.read(cx);
+        let no_source = model.is_not_configured();
+        let loading = model.loading;
+        let settings_open = model.settings_open;
+        let query = model.query.clone();
+        let error = model.error.clone();
+        let status = model.status.clone();
+        let threads = model.threads.clone();
+        let selected_id = model.selected_id.clone();
+        let selected = model.selected_thread().cloned();
+        let pinned_id = model.preferences.pinned_thread_id.clone();
+        let current_theme = model.preferences.theme.clone();
+
+        let status_left = if matches!(status.state, SourceState::Indexing) {
+            "索引建立中…".to_owned()
+        } else {
+            format!("{} 個對話", threads.len())
+        };
+        let status_right = if status.unreadable_files > 0 {
+            format!("{} 個檔案異常", status.unreadable_files)
+        } else {
+            "唯讀".to_owned()
+        };
+
+        let sidebar = v_flex()
+            .w(px(300.0))
+            .h_full()
+            .border_r_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_bold()
+                                    .text_color(theme.foreground)
+                                    .child("Context Matters"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Codex context monitor"),
+                            ),
+                    )
+                    .child(
+                        Button::new("settings-toggle")
+                            .ghost()
+                            .small()
+                            .label("設定")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.model.update(cx, |m, cx| m.toggle_settings(cx));
+                            })),
+                    ),
+            )
+            .when(!no_source, |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .child(div().flex_1().child(Input::new(&self.search_input).small()))
+                                .when(!query.is_empty(), |row| {
+                                    row.child(
+                                        Button::new("clear-search")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("×")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.clear_search(window, cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(status_left)
+                                .child(status_right),
+                        ),
+                )
+            })
+            .when_some(error, |this, err| {
+                this.child(
+                    div()
+                        .mx_3()
+                        .mt_2()
+                        .p_2()
+                        .rounded_md()
+                        .bg(theme.danger)
+                        .text_xs()
+                        .text_color(theme.danger_foreground)
+                        .child(err),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("thread-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .gap_1()
+                    .children(threads.into_iter().map(|thread| {
+                        let id = thread.id.clone();
+                        let is_selected = selected_id.as_deref() == Some(id.as_str());
+                        let is_pinned = pinned_id.as_deref() == Some(id.as_str());
+                        let title = thread
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| "未命名對話".to_owned());
+                        let project = thread
+                            .project
+                            .clone()
+                            .unwrap_or_else(|| "未知專案".to_owned());
+                        let percent = format_percent(thread.estimated_percent);
+
+                        div()
+                            .id(SharedString::from(format!("thread-{}", id)))
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if is_selected {
+                                theme.accent
+                            } else {
+                                theme.transparent
+                            })
+                            .hover(|s| s.bg(theme.accent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.model
+                                    .update(cx, |m, cx| m.select_thread(id.clone(), cx));
+                            }))
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_medium()
+                                                    .text_color(theme.foreground)
+                                                    .truncate()
+                                                    .child(title),
+                                            )
+                                            .when(is_pinned, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.primary)
+                                                        .child("●"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(div().truncate().child(project))
+                                            .child(percent),
+                                    ),
+                            )
+                    })),
+            );
+
+        let main_content = if no_source {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_8()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_bold()
+                        .text_color(theme.foreground)
+                        .child("選擇 Codex 資料目錄"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("資料只會在這台 Mac 上以唯讀方式解析。預設通常位於 ~/.codex。"),
+                )
+                .child(
+                    Button::new("choose-source-empty")
+                        .primary()
+                        .label("選擇目錄")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.choose_source(cx);
+                        })),
+                )
+                .into_any_element()
+        } else if let Some(thread) = selected {
+            let thread_id = thread.id.clone();
+            let is_pinned = pinned_id.as_deref() == Some(thread_id.as_str());
+            let model_handle = self.model.clone();
+            div()
+                .id("detail-scroll")
+                .flex_1()
+                .overflow_y_scroll()
+                .child(render_thread_detail(
+                    &thread,
+                    is_pinned,
+                    move |_window, cx| {
+                        model_handle.update(cx, |m, cx| m.toggle_pin(thread_id.clone(), cx));
+                    },
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_8()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(if query.is_empty() {
+                            "找不到可辨識的主對話"
+                        } else {
+                            "沒有符合的對話"
+                        }),
+                )
+                .child(div().text_sm().text_color(theme.muted_foreground).child(
+                    if query.is_empty() {
+                        "可重新掃描，或在設定中選擇其他資料目錄。"
+                    } else {
+                        "請修改或清除搜尋條件。"
+                    },
+                ))
+                .into_any_element()
+        };
+
+        let main_pane = v_flex()
+            .flex_1()
+            .h_full()
+            .bg(theme.background)
+            .child(
+                h_flex()
+                    .justify_end()
+                    .items_center()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .when(!no_source, |this| {
+                        this.child(
+                            Button::new("rescan-btn")
+                                .ghost()
+                                .small()
+                                .disabled(loading)
+                                .label(if loading {
+                                    "掃描中…"
+                                } else {
+                                    "重新掃描"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.model.update(cx, |m, cx| m.rescan(cx));
+                                })),
+                        )
+                    }),
+            )
+            .child(main_content);
+
+        let settings_popover = settings_open.then(|| {
+            v_flex()
+                .absolute()
+                .top(px(56.0))
+                .left(px(16.0))
+                .w(px(268.0))
+                .gap_3()
+                .p_4()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_lg()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child("設定"),
+                        )
+                        .child(
+                            Button::new("close-settings")
+                                .ghost()
+                                .xsmall()
+                                .label("×")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.model.update(cx, |m, cx| m.close_settings(cx));
+                                })),
+                        ),
+                )
+                .child(
+                    Button::new("change-source-dir")
+                        .small()
+                        .label("變更資料目錄")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.choose_source(cx);
+                        })),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("外觀"),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(theme_button(
+                                    "theme-system",
+                                    "跟隨系統",
+                                    matches!(current_theme, AppTheme::System),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.model
+                                            .update(cx, |m, cx| m.set_theme(AppTheme::System, cx));
+                                    }),
+                                ))
+                                .child(theme_button(
+                                    "theme-light",
+                                    "淺色",
+                                    matches!(current_theme, AppTheme::Light),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.model
+                                            .update(cx, |m, cx| m.set_theme(AppTheme::Light, cx));
+                                    }),
+                                ))
+                                .child(theme_button(
+                                    "theme-dark",
+                                    "深色",
+                                    matches!(current_theme, AppTheme::Dark),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.model
+                                            .update(cx, |m, cx| m.set_theme(AppTheme::Dark, cx));
+                                    }),
+                                )),
+                        ),
+                )
+        });
+
+        div()
+            .size_full()
+            .relative()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_close_settings))
+            .child(h_flex().size_full().child(sidebar).child(main_pane))
+            .children(settings_popover)
+    }
+}
+
+fn theme_button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let btn = Button::new(id).xsmall().label(label).on_click(on_click);
+    if active {
+        btn.primary()
+    } else {
+        btn
+    }
+}

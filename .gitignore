@@ -6,7 +6,8 @@ dist/
 .vite/
 *.tsbuildinfo
 
-# Rust / Tauri build output
+# Rust build output
+/target/
 src-tauri/target/
 
 # Tests and coverage

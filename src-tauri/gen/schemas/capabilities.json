@@ -1,1 +1,0 @@
-{"main-capability":{"identifier":"main-capability","description":"Minimum permissions for the Context Matters main window","local":true,"windows":["main","quick"],"permissions":["core:default","dialog:allow-open"]}}
