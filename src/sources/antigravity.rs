@@ -1,6 +1,9 @@
 use crate::{
-    domain::{AppError, Quality, SourceKind, ThreadSummary},
-    sources::ScanResult,
+    domain::{AppError, ContextBreakdown, Quality, SourceKind, ThreadSummary},
+    sources::{
+        compute_avg_tokens_per_turn, estimate_json_value_tokens, is_compaction_drop,
+        normalize_breakdown, ScanResult,
+    },
 };
 use serde_json::Value;
 use std::{
@@ -95,6 +98,7 @@ fn scan_transcript(conversation_id: &str, path: &Path) -> Result<Option<ThreadSu
     let mut title: Option<String> = None;
     let mut last_event_at = String::new();
     let mut usage: Option<UsageCandidate> = None;
+    let mut usage_history: Vec<(String, u64, u64)> = Vec::new();
     let mut had_parse_error = false;
     let mut saw_any_line = false;
 
@@ -154,6 +158,7 @@ fn scan_transcript(conversation_id: &str, path: &Path) -> Result<Option<ThreadSu
                 let used = input
                     .saturating_add(cache_read_tokens)
                     .saturating_add(output_tokens);
+                usage_history.push((timestamp.clone(), line_offset, used));
                 let window = model.as_deref().and_then(context_window_for_model);
                 let candidate = UsageCandidate {
                     timestamp,
@@ -207,6 +212,10 @@ fn scan_transcript(conversation_id: &str, path: &Path) -> Result<Option<ThreadSu
         Quality::Unknown
     };
 
+    usage_history.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    let used_series: Vec<u64> = usage_history.into_iter().map(|(_, _, used)| used).collect();
+    let avg_tokens_per_turn = compute_avg_tokens_per_turn(&used_series);
+
     Ok(Some(ThreadSummary {
         id: conversation_id.to_owned(),
         source: SourceKind::Antigravity,
@@ -222,7 +231,97 @@ fn scan_transcript(conversation_id: &str, path: &Path) -> Result<Option<ThreadSu
         estimated_remaining,
         observed_at,
         rollout_count: 1,
+        avg_tokens_per_turn,
     }))
+}
+
+pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<ContextBreakdown> {
+    let used_tokens = thread.used_tokens?;
+    let context_window = thread.context_window.filter(|w| *w > 0)?;
+    let logs_dir = root
+        .join("brain")
+        .join(&thread.id)
+        .join(".system_generated")
+        .join("logs");
+    let full_path = logs_dir.join("transcript_full.jsonl");
+    let path = if full_path.is_file() {
+        full_path
+    } else {
+        let compact_path = logs_dir.join("transcript.jsonl");
+        if compact_path.is_file() {
+            compact_path
+        } else {
+            return None;
+        }
+    };
+
+    let file = File::open(&path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+    let mut raw_conversation = 0_u64;
+    let mut raw_tool_outputs = 0_u64;
+    let mut prev_total_tokens: Option<u64> = None;
+    let mut compaction_count = 0_u32;
+
+    loop {
+        buffer.clear();
+        let Ok(read) = reader.read_until(b'\n', &mut buffer) else {
+            break;
+        };
+        if read == 0 || !buffer.ends_with(b"\n") {
+            break;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
+            continue;
+        };
+        let entry_type = value.get("type").and_then(Value::as_str);
+        match entry_type {
+            Some("USER_INPUT") => {
+                raw_conversation =
+                    raw_conversation.saturating_add(estimate_json_value_tokens(&value["content"]));
+            }
+            Some("PLANNER_RESPONSE") => {
+                if let Some(input) = value.get("input_tokens").and_then(Value::as_u64) {
+                    let cache_read = value
+                        .get("cache_read_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let prompt_tokens = input.saturating_add(cache_read);
+                    if let Some(prev) = prev_total_tokens {
+                        if is_compaction_drop(prev, prompt_tokens) {
+                            raw_conversation = 0;
+                            raw_tool_outputs = 0;
+                            compaction_count = compaction_count.saturating_add(1);
+                        }
+                    }
+                    prev_total_tokens = Some(prompt_tokens);
+                }
+                for key in ["response", "thinking", "content"] {
+                    if let Some(field) = value.get(key) {
+                        raw_conversation =
+                            raw_conversation.saturating_add(estimate_json_value_tokens(field));
+                    }
+                }
+                if let Some(tool_calls) = value.get("tool_calls") {
+                    raw_tool_outputs =
+                        raw_tool_outputs.saturating_add(estimate_json_value_tokens(tool_calls));
+                }
+            }
+            Some(other) if other.contains("TOOL") || other.contains("COMMAND") => {
+                raw_tool_outputs =
+                    raw_tool_outputs.saturating_add(estimate_json_value_tokens(&value));
+            }
+            _ => {}
+        }
+    }
+
+    Some(normalize_breakdown(
+        used_tokens,
+        context_window,
+        raw_conversation,
+        raw_tool_outputs,
+        compaction_count,
+    ))
 }
 
 pub fn context_window_for_model(model: &str) -> Option<u64> {
@@ -341,5 +440,24 @@ mod tests {
         );
         assert_eq!(context_window_for_model("gpt-4o"), Some(128_000));
         assert_eq!(context_window_for_model("unknown-custom-model"), None);
+    }
+
+    #[test]
+    fn ignores_minor_token_fluctuation_and_detects_real_compaction() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let logs = temp.path().join("brain/conv-3333/.system_generated/logs");
+        fs::create_dir_all(&logs).expect("logs dir");
+        let content = concat!(
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T01:00:00Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":5000,\"cache_read_tokens\":25000,\"output_tokens\":2000}\n",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T01:01:00Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":2340,\"cache_read_tokens\":25656,\"output_tokens\":143}\n",
+            "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T01:02:00Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":5000,\"cache_read_tokens\":75000,\"output_tokens\":500}\n",
+            "{\"step_index\":4,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T01:03:00Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":5000,\"cache_read_tokens\":20000,\"output_tokens\":500}\n"
+        );
+        fs::write(logs.join("transcript.jsonl"), content).expect("transcript file");
+
+        let result = scan_source(temp.path()).expect("should scan");
+        let breakdown = analyze_thread_breakdown(temp.path(), &result.threads[0])
+            .expect("breakdown should exist");
+        assert_eq!(breakdown.compaction_count, 1);
     }
 }

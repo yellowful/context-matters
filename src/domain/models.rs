@@ -49,6 +49,25 @@ pub enum Quality {
     Unreadable,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactRisk {
+    #[default]
+    Safe,
+    Warning,
+    Imminent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextBreakdown {
+    pub system_and_tools_tokens: u64,
+    pub conversation_tokens: u64,
+    pub tool_outputs_tokens: u64,
+    pub total_tokens: u64,
+    pub context_window: u64,
+    pub compaction_count: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
@@ -68,6 +87,48 @@ pub struct ThreadSummary {
     pub estimated_remaining: Option<u64>,
     pub observed_at: Option<String>,
     pub rollout_count: u32,
+    #[serde(default)]
+    pub avg_tokens_per_turn: Option<u64>,
+}
+
+impl ThreadSummary {
+    pub fn estimated_turns_to_threshold(&self, threshold_percent: f64) -> Option<u32> {
+        let used = self.used_tokens?;
+        let window = self.context_window?;
+        if window == 0 {
+            return None;
+        }
+        let target_tokens = ((window as f64) * (threshold_percent / 100.0)).round() as u64;
+        if used >= target_tokens {
+            return Some(0);
+        }
+        let avg = self.avg_tokens_per_turn?;
+        if avg == 0 {
+            return None;
+        }
+        let remaining_to_threshold = target_tokens.saturating_sub(used);
+        let turns = remaining_to_threshold.div_ceil(avg);
+        Some(turns.min(u32::MAX as u64) as u32)
+    }
+
+    pub fn compact_risk(&self, threshold_percent: f64) -> CompactRisk {
+        const WARNING_THRESHOLD_PERCENT: f64 = 60.0;
+        let Some(percent) = self.estimated_percent else {
+            return CompactRisk::Safe;
+        };
+        if percent >= threshold_percent {
+            return CompactRisk::Imminent;
+        }
+        if percent >= WARNING_THRESHOLD_PERCENT {
+            if let Some(turns) = self.estimated_turns_to_threshold(threshold_percent) {
+                if turns <= 2 {
+                    return CompactRisk::Imminent;
+                }
+            }
+            return CompactRisk::Warning;
+        }
+        CompactRisk::Safe
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +161,18 @@ pub enum SourceState {
     Error,
 }
 
+fn default_notifications_enabled() -> bool {
+    true
+}
+
+fn default_codex_compact_threshold() -> f64 {
+    85.0
+}
+
+fn default_antigravity_compact_threshold() -> f64 {
+    75.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
@@ -113,6 +186,12 @@ pub struct Preferences {
     #[serde(default)]
     pub pinned_source: Option<SourceKind>,
     pub theme: Theme,
+    #[serde(default = "default_notifications_enabled")]
+    pub notifications_enabled: bool,
+    #[serde(default = "default_codex_compact_threshold")]
+    pub codex_compact_threshold: f64,
+    #[serde(default = "default_antigravity_compact_threshold")]
+    pub antigravity_compact_threshold: f64,
 }
 
 impl Preferences {
@@ -129,6 +208,21 @@ impl Preferences {
             SourceKind::Antigravity => self.antigravity_root = root,
         }
     }
+
+    pub fn compact_threshold_for(&self, source: SourceKind) -> f64 {
+        match source {
+            SourceKind::Codex => self.codex_compact_threshold,
+            SourceKind::Antigravity => self.antigravity_compact_threshold,
+        }
+    }
+
+    pub fn set_compact_threshold_for(&mut self, source: SourceKind, threshold: f64) {
+        let clamped = threshold.clamp(50.0, 98.0);
+        match source {
+            SourceKind::Codex => self.codex_compact_threshold = clamped,
+            SourceKind::Antigravity => self.antigravity_compact_threshold = clamped,
+        }
+    }
 }
 
 impl Default for Preferences {
@@ -140,6 +234,9 @@ impl Default for Preferences {
             pinned_thread_id: None,
             pinned_source: None,
             theme: Theme::System,
+            notifications_enabled: default_notifications_enabled(),
+            codex_compact_threshold: default_codex_compact_threshold(),
+            antigravity_compact_threshold: default_antigravity_compact_threshold(),
         }
     }
 }
@@ -183,5 +280,60 @@ impl From<std::io::Error> for AppError {
 impl From<rusqlite::Error> for AppError {
     fn from(error: rusqlite::Error) -> Self {
         Self::new("cache_error", error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_thread(used: u64, window: u64, avg: Option<u64>) -> ThreadSummary {
+        ThreadSummary {
+            id: "t-1".to_owned(),
+            source: SourceKind::Codex,
+            model: None,
+            title: Some("Test".to_owned()),
+            cwd: None,
+            project: None,
+            last_event_at: String::new(),
+            quality: Quality::Available,
+            used_tokens: Some(used),
+            context_window: Some(window),
+            estimated_percent: Some(used as f64 / window as f64 * 100.0),
+            estimated_remaining: Some(window.saturating_sub(used)),
+            observed_at: None,
+            rollout_count: 1,
+            avg_tokens_per_turn: avg,
+        }
+    }
+
+    #[test]
+    fn compact_risk_and_turns_estimation() {
+        let safe = sample_thread(59_000, 100_000, Some(5_000));
+        assert_eq!(safe.compact_risk(85.0), CompactRisk::Safe);
+        assert_eq!(safe.compact_risk(75.0), CompactRisk::Safe);
+        assert_eq!(safe.estimated_turns_to_threshold(85.0), Some(6));
+
+        let warning = sample_thread(60_000, 100_000, Some(4_000));
+        assert_eq!(warning.compact_risk(85.0), CompactRisk::Warning);
+        assert_eq!(warning.compact_risk(75.0), CompactRisk::Warning);
+        assert_eq!(warning.estimated_turns_to_threshold(85.0), Some(7));
+
+        let imminent_by_turns = sample_thread(75_000, 100_000, Some(6_000));
+        assert_eq!(imminent_by_turns.compact_risk(85.0), CompactRisk::Imminent);
+        assert_eq!(imminent_by_turns.estimated_turns_to_threshold(85.0), Some(2));
+
+        let imminent_by_pct = sample_thread(86_000, 100_000, None);
+        assert_eq!(imminent_by_pct.compact_risk(85.0), CompactRisk::Imminent);
+        assert_eq!(imminent_by_pct.estimated_turns_to_threshold(85.0), Some(0));
+    }
+
+    #[test]
+    fn legacy_preferences_deserialize_with_defaults() {
+        let legacy = r#"{"pinnedThreadId":null,"theme":"system"}"#;
+        let prefs: Preferences = serde_json::from_str(legacy).expect("should deserialize");
+        assert!(prefs.notifications_enabled);
+        assert_eq!(prefs.codex_compact_threshold, 85.0);
+        assert_eq!(prefs.antigravity_compact_threshold, 75.0);
     }
 }

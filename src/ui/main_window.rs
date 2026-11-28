@@ -4,13 +4,14 @@ use crate::ui::{
     thread_detail::render_thread_detail,
 };
 use context_matters::{
-    domain::{SourceKind, SourceState, Theme as AppTheme},
+    domain::{CompactRisk, SourceKind, SourceState, Theme as AppTheme},
     format::format_percent,
 };
 use gpui::{
-    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, PathPromptOptions,
-    Render, SharedString, Subscription, Window,
+    actions, div, prelude::*, px, App, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    PathPromptOptions, Render, SharedString, Subscription, Window,
 };
+use std::time::Duration;
 use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
@@ -24,6 +25,7 @@ pub struct MainWindow {
     model: Entity<MonitorModel>,
     search_input: Entity<InputState>,
     focus_handle: FocusHandle,
+    copied_thread_id: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -55,8 +57,26 @@ impl MainWindow {
             model,
             search_input,
             focus_handle,
+            copied_thread_id: None,
             _subscriptions: vec![model_sub, input_sub],
         }
+    }
+
+    fn copy_thread_id(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(thread_id.clone()));
+        self.copied_thread_id = Some(thread_id.clone());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    this.copied_thread_id = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn choose_source(&mut self, cx: &mut Context<Self>) {
@@ -126,6 +146,8 @@ impl Render for MainWindow {
         let pinned_id = model.preferences.pinned_thread_id.clone();
         let pinned_source = model.preferences.pinned_source.unwrap_or(SourceKind::Codex);
         let current_theme = model.preferences.theme.clone();
+        let notifications_enabled = model.preferences.notifications_enabled;
+        let compact_threshold = model.preferences.compact_threshold_for(active_source);
 
         let status_left = if matches!(status.state, SourceState::Indexing) {
             "索引建立中…".to_owned()
@@ -274,6 +296,12 @@ impl Render for MainWindow {
                                 SourceKind::Antigravity => "Antigravity".to_owned(),
                             });
                         let percent = format_percent(thread.estimated_percent);
+                        let risk = thread.compact_risk(compact_threshold);
+                        let percent_color = match risk {
+                            CompactRisk::Imminent => theme.danger_foreground,
+                            CompactRisk::Warning => theme.warning_foreground,
+                            CompactRisk::Safe => theme.muted_foreground,
+                        };
 
                         div()
                             .id(SharedString::from(format!("thread-{}", id)))
@@ -321,7 +349,14 @@ impl Render for MainWindow {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .child(div().truncate().child(subtitle))
-                                            .child(percent),
+                                            .child(
+                                                div()
+                                                    .text_color(percent_color)
+                                                    .when(risk == CompactRisk::Imminent, |d| {
+                                                        d.font_semibold()
+                                                    })
+                                                    .child(percent),
+                                            ),
                                     ),
                             )
                     })),
@@ -361,18 +396,30 @@ impl Render for MainWindow {
                 .into_any_element()
         } else if let Some(thread) = selected {
             let thread_id = thread.id.clone();
+            let thread_id_for_copy = thread.id.clone();
             let is_pinned =
                 pinned_source == active_source && pinned_id.as_deref() == Some(thread_id.as_str());
+            let is_copied = self.copied_thread_id.as_deref() == Some(thread_id.as_str());
+            let selected_breakdown = self.model.read(cx).selected_breakdown.clone();
             let model_handle = self.model.clone();
+            let on_copy_id = cx.listener(move |this, _: &(), _window, cx| {
+                this.copy_thread_id(thread_id_for_copy.clone(), cx);
+            });
             div()
                 .id("detail-scroll")
                 .flex_1()
                 .overflow_y_scroll()
                 .child(render_thread_detail(
                     &thread,
+                    selected_breakdown.as_ref(),
                     is_pinned,
+                    is_copied,
+                    compact_threshold,
                     move |_window, cx| {
                         model_handle.update(cx, |m, cx| m.toggle_pin(thread_id.clone(), cx));
+                    },
+                    move |window, cx| {
+                        on_copy_id(&(), window, cx);
                     },
                     cx,
                 ))
@@ -518,6 +565,83 @@ impl Render for MainWindow {
                                     }),
                                 )),
                         ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("macOS Compact 通知"),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(theme_button(
+                                    "notify-on",
+                                    "開啟",
+                                    notifications_enabled,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.model.update(cx, |m, cx| {
+                                            m.set_notifications_enabled(true, cx)
+                                        });
+                                    }),
+                                ))
+                                .child(theme_button(
+                                    "notify-off",
+                                    "關閉",
+                                    !notifications_enabled,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.model.update(cx, |m, cx| {
+                                            m.set_notifications_enabled(false, cx)
+                                        });
+                                    }),
+                                )),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "{} 警戒門檻",
+                                    active_source.display_name()
+                                )),
+                        )
+                        .child({
+                            let presets: [(&'static str, &'static str, f64); 3] = match active_source
+                            {
+                                SourceKind::Codex => [
+                                    ("thr-80", "80%", 80.0),
+                                    ("thr-85", "85%", 85.0),
+                                    ("thr-90", "90%", 90.0),
+                                ],
+                                SourceKind::Antigravity => [
+                                    ("thr-70", "70%", 70.0),
+                                    ("thr-75", "75%", 75.0),
+                                    ("thr-80", "80%", 80.0),
+                                ],
+                            };
+                            let mut row = h_flex().gap_1();
+                            for (id, label, value) in presets {
+                                let active = (compact_threshold - value).abs() < 0.5;
+                                row = row.child(theme_button(
+                                    id,
+                                    label,
+                                    active,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.model.update(cx, |m, cx| {
+                                            m.set_compact_threshold(active_source, value, cx)
+                                        });
+                                    }),
+                                ));
+                            }
+                            row
+                        }),
                 )
         });
 

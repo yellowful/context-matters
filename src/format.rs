@@ -15,6 +15,26 @@ pub fn format_number(value: Option<u64>) -> String {
     out.chars().rev().collect()
 }
 
+pub fn format_compact_tokens(value: u64) -> String {
+    if value >= 1_000_000 {
+        let millions = value as f64 / 1_000_000.0;
+        if (millions * 10.0).round() % 10.0 == 0.0 {
+            format!("{:.0}M", millions)
+        } else {
+            format!("{:.1}M", millions)
+        }
+    } else if value >= 1_000 {
+        let thousands = value as f64 / 1_000.0;
+        if thousands >= 100.0 || (thousands * 10.0).round() % 10.0 == 0.0 {
+            format!("{:.0}K", thousands)
+        } else {
+            format!("{:.1}K", thousands)
+        }
+    } else {
+        value.to_string()
+    }
+}
+
 pub fn format_percent(value: Option<f64>) -> String {
     match value {
         Some(v) => format!("{:.1}%", (v * 10.0).round() / 10.0),
@@ -52,6 +72,16 @@ mod tests {
         assert_eq!(format_number(Some(999)), "999");
         assert_eq!(format_number(Some(12_345)), "12,345");
         assert_eq!(format_number(Some(1_234_567)), "1,234,567");
+    }
+
+    #[test]
+    fn formats_compact_tokens() {
+        assert_eq!(format_compact_tokens(464), "464");
+        assert_eq!(format_compact_tokens(3_100), "3.1K");
+        assert_eq!(format_compact_tokens(35_900), "35.9K");
+        assert_eq!(format_compact_tokens(256_000), "256K");
+        assert_eq!(format_compact_tokens(1_000_000), "1M");
+        assert_eq!(format_compact_tokens(1_250_000), "1.2M");
     }
 
     #[test]

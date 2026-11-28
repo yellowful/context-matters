@@ -7,10 +7,13 @@ use context_matters::{
     runtime::{AppState, RuntimeEvent},
     sources::detect_default_root,
 };
-use desktop::tray::{TrayCommand, TrayController};
+use desktop::{
+    notify::send_compact_alert,
+    tray::{TrayCommand, TrayController},
+};
 use gpui::{
-    px, size, App, AppContext, Application, Bounds, Entity, KeyBinding, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions,
+    actions, px, size, App, AppContext, Application, Bounds, Entity, KeyBinding, Menu, MenuItem,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
 use std::{
@@ -27,6 +30,8 @@ use ui::{
     model::MonitorModel,
     quick_panel::QuickPanel,
 };
+
+actions!(context_matters, [Quit]);
 
 fn app_data_dir() -> PathBuf {
     dirs::data_dir()
@@ -122,10 +127,16 @@ fn main() {
     let app = Application::new();
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-k", FocusSearch, None),
             KeyBinding::new("escape", CloseSettings, None),
         ]);
+        cx.set_menus(vec![Menu {
+            name: "Context Matters".into(),
+            items: vec![MenuItem::action("Quit Context Matters", Quit)],
+        }]);
 
         let model = cx.new(|_| MonitorModel::new(state.clone()));
 
@@ -159,6 +170,17 @@ fn main() {
                     .await;
 
                 while let Ok(event) = event_rx.try_recv() {
+                    if let RuntimeEvent::CompactAlert {
+                        source,
+                        ref title,
+                        percent,
+                        turns_left,
+                        ..
+                    } = event
+                    {
+                        send_compact_alert(source, title, percent, turns_left);
+                        continue;
+                    }
                     let _ = model_for_loop.update(cx, |m, cx| m.handle_runtime_event(event, cx));
                     if let Some(ref tray) = _tray_guard {
                         tray.set_title(state_for_loop.pinned_percent_label().as_deref());

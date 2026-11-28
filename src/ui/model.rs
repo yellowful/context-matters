@@ -1,5 +1,7 @@
 use context_matters::{
-    domain::{Preferences, SourceKind, SourceState, SourceStatus, Theme, ThreadSummary},
+    domain::{
+        ContextBreakdown, Preferences, SourceKind, SourceState, SourceStatus, Theme, ThreadSummary,
+    },
     runtime::{AppState, RuntimeEvent},
 };
 use gpui::{Context, EventEmitter};
@@ -17,6 +19,8 @@ pub struct MonitorModel {
     pub preferences: Preferences,
     pub threads: Vec<ThreadSummary>,
     pub selected_id: Option<String>,
+    pub selected_breakdown: Option<ContextBreakdown>,
+    breakdown_key: Option<(SourceKind, String, Option<String>)>,
     pub query: String,
     pub loading: bool,
     pub error: Option<String>,
@@ -36,6 +40,8 @@ impl MonitorModel {
             preferences,
             threads: snapshot.threads,
             selected_id,
+            selected_breakdown: None,
+            breakdown_key: None,
             query: String::new(),
             loading: false,
             error: None,
@@ -82,6 +88,7 @@ impl MonitorModel {
                 self.error = Some(err.message);
             }
         }
+        self.refresh_selected_breakdown(cx);
         cx.emit(ModelChanged::Updated);
         cx.notify();
     }
@@ -119,6 +126,7 @@ impl MonitorModel {
                 cx.emit(ModelChanged::ThemeChanged(theme));
                 cx.notify();
             }
+            RuntimeEvent::CompactAlert { .. } => {}
         }
     }
 
@@ -154,7 +162,40 @@ impl MonitorModel {
 
     pub fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected_id = Some(id);
+        self.refresh_selected_breakdown(cx);
         cx.notify();
+    }
+
+    pub fn refresh_selected_breakdown(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = self.selected_thread().cloned() else {
+            self.selected_breakdown = None;
+            self.breakdown_key = None;
+            return;
+        };
+        let key = (
+            thread.source,
+            thread.id.clone(),
+            thread.observed_at.clone(),
+        );
+        if self.breakdown_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.breakdown_key = Some(key.clone());
+        self.selected_breakdown = None;
+        let state = self.state.clone();
+        cx.spawn(async move |this, cx| {
+            let breakdown = cx
+                .background_executor()
+                .spawn(async move { state.load_thread_breakdown(&thread) })
+                .await;
+            let _ = this.update(cx, |model, cx| {
+                if model.breakdown_key.as_ref() == Some(&key) {
+                    model.selected_breakdown = breakdown;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
@@ -191,6 +232,25 @@ impl MonitorModel {
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         if let Err(err) = self.state.set_theme(theme) {
+            self.error = Some(err.message);
+            cx.notify();
+        }
+    }
+
+    pub fn set_notifications_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Err(err) = self.state.set_notifications_enabled(enabled) {
+            self.error = Some(err.message);
+            cx.notify();
+        }
+    }
+
+    pub fn set_compact_threshold(
+        &mut self,
+        source: SourceKind,
+        threshold: f64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.state.set_compact_threshold(source, threshold) {
             self.error = Some(err.message);
             cx.notify();
         }

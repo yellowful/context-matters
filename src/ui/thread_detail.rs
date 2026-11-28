@@ -1,8 +1,8 @@
 use context_matters::{
-    domain::{Quality, SourceKind, ThreadSummary},
-    format::{format_number, format_percent, format_time},
+    domain::{CompactRisk, ContextBreakdown, Quality, SourceKind, ThreadSummary},
+    format::{format_compact_tokens, format_number, format_percent, format_time},
 };
-use gpui::{div, prelude::*, px, App, SharedString, Styled, Window};
+use gpui::{div, prelude::*, px, relative, rgb, App, SharedString, Styled, Window};
 use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
@@ -21,13 +21,29 @@ fn quality_label(quality: &Quality) -> &'static str {
 
 pub fn render_thread_detail(
     thread: &ThreadSummary,
+    breakdown: Option<&ContextBreakdown>,
     pinned: bool,
+    copied: bool,
+    compact_threshold: f64,
     on_toggle_pin: impl Fn(&mut Window, &mut App) + 'static,
+    on_copy_id: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let percent_value = thread.estimated_percent.unwrap_or(0.0).clamp(0.0, 100.0) as f32;
     let over_window = thread.estimated_percent.is_some_and(|p| p > 100.0);
+    let risk = thread.compact_risk(compact_threshold);
+    let turns_left = thread.estimated_turns_to_threshold(compact_threshold);
+    let burn_rate_text = match (thread.avg_tokens_per_turn, turns_left) {
+        (Some(avg), Some(0)) => format!("每輪約 +{} tokens · 已達警戒線", format_number(Some(avg))),
+        (Some(avg), Some(turns)) => format!(
+            "每輪約 +{} tokens · 約剩 {turns} 輪達 {:.0}%",
+            format_number(Some(avg)),
+            compact_threshold
+        ),
+        (Some(avg), None) => format!("每輪約 +{} tokens", format_number(Some(avg))),
+        (None, _) => "尚無足夠輪次估算消耗速率".to_owned(),
+    };
     let title = thread
         .title
         .clone()
@@ -78,26 +94,44 @@ pub fn render_thread_detail(
                 .text_color(theme.muted_foreground)
                 .child(cwd),
         )
-        .child(
-            h_flex()
-                .items_baseline()
-                .justify_between()
-                .mt_2()
-                .child(
-                    div()
-                        .text_3xl()
-                        .font_bold()
-                        .text_color(theme.foreground)
-                        .child(format_percent(thread.estimated_percent)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("Context 佔用估算"),
+        .child(render_context_usage_card(
+            thread,
+            breakdown,
+            percent_value,
+            cx,
+        ))
+        .when(risk != CompactRisk::Safe, |this| {
+            let (bg, fg, msg) = match risk {
+                CompactRisk::Imminent => (
+                    theme.danger,
+                    theme.danger_foreground,
+                    format!(
+                        "⚠ 接近 Compact 門檻（{:.0}%），建議開啟新視窗繼續。",
+                        compact_threshold
+                    ),
                 ),
-        )
-        .child(Progress::new().value(percent_value))
+                CompactRisk::Warning => (
+                    theme.warning,
+                    theme.warning_foreground,
+                    format!(
+                        "注意：Context 佔用偏高，接近警戒線（{:.0}%）。",
+                        compact_threshold
+                    ),
+                ),
+                CompactRisk::Safe => unreachable!(),
+            };
+            this.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(bg)
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(fg)
+                    .child(msg),
+            )
+        })
         .child(
             h_flex()
                 .gap_3()
@@ -127,7 +161,19 @@ pub fn render_thread_detail(
                 .bg(theme.secondary)
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("Thread ID：{}", thread.id))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(format!("Thread ID：{}", thread.id))
+                        .child(
+                            Button::new("copy-thread-id")
+                                .ghost()
+                                .xsmall()
+                                .label(if copied { "已複製" } else { "複製" })
+                                .on_click(move |_, window, cx| on_copy_id(window, cx)),
+                        ),
+                )
                 .child(match thread.source {
                     SourceKind::Codex => format!(
                         "來源：Codex · {} 份 rollout · 品質 {}",
@@ -140,6 +186,7 @@ pub fn render_thread_detail(
                         quality_label(&thread.quality)
                     ),
                 })
+                .child(format!("消耗速率：{burn_rate_text}"))
                 .when(over_window, |this| {
                     this.child(
                         div()
@@ -149,6 +196,147 @@ pub fn render_thread_detail(
                 }),
         )
         .child(div().mt_2().child(pin_button.small()))
+}
+
+fn render_context_usage_card(
+    thread: &ThreadSummary,
+    breakdown: Option<&ContextBreakdown>,
+    percent_value: f32,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let sys_color = rgb(0x9b87f5);
+    let conv_color = rgb(0xf97316);
+    let tool_color = rgb(0x38bdf8);
+
+    let tokens_ratio = match (thread.used_tokens, thread.context_window) {
+        (Some(used), Some(window)) => format!(
+            "~{} / {} Tokens",
+            format_compact_tokens(used),
+            format_compact_tokens(window)
+        ),
+        (Some(used), None) => format!("~{} Tokens", format_compact_tokens(used)),
+        _ => "尚無 token 回報".to_owned(),
+    };
+
+    let percent_subtitle = match breakdown {
+        Some(b) if b.compaction_count > 0 => format!(
+            "{} Full · 已壓縮 {} 次",
+            format_percent(thread.estimated_percent),
+            b.compaction_count
+        ),
+        _ => format!("{} Full", format_percent(thread.estimated_percent)),
+    };
+
+    v_flex()
+        .gap_3()
+        .mt_2()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .items_baseline()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child("Context Usage"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(tokens_ratio),
+                ),
+        )
+        .child(
+            div()
+                .text_2xl()
+                .font_bold()
+                .text_color(theme.foreground)
+                .child(percent_subtitle),
+        )
+        .child(match breakdown {
+            Some(b) if b.context_window > 0 => {
+                let denom = b.context_window.max(b.total_tokens) as f32;
+                let sys_w = (b.system_and_tools_tokens as f32 / denom).clamp(0.0, 1.0);
+                let conv_w = (b.conversation_tokens as f32 / denom).clamp(0.0, 1.0);
+                let tool_w = (b.tool_outputs_tokens as f32 / denom).clamp(0.0, 1.0);
+                h_flex()
+                    .w_full()
+                    .h(px(8.0))
+                    .rounded_full()
+                    .bg(theme.secondary)
+                    .overflow_hidden()
+                    .gap(px(1.5))
+                    .when(b.system_and_tools_tokens > 0, |bar| {
+                        bar.child(div().h_full().w(relative(sys_w)).bg(sys_color))
+                    })
+                    .when(b.conversation_tokens > 0, |bar| {
+                        bar.child(div().h_full().w(relative(conv_w)).bg(conv_color))
+                    })
+                    .when(b.tool_outputs_tokens > 0, |bar| {
+                        bar.child(div().h_full().w(relative(tool_w)).bg(tool_color))
+                    })
+                    .into_any_element()
+            }
+            _ => Progress::new().value(percent_value).into_any_element(),
+        })
+        .when_some(breakdown, |card, b| {
+            card.child(
+                v_flex()
+                    .gap_2()
+                    .pt_1()
+                    .child(breakdown_row(
+                        sys_color,
+                        "System & Tools (est.)",
+                        b.system_and_tools_tokens,
+                        cx,
+                    ))
+                    .child(breakdown_row(
+                        conv_color,
+                        "Conversation (est.)",
+                        b.conversation_tokens,
+                        cx,
+                    ))
+                    .child(breakdown_row(
+                        tool_color,
+                        "Tool Outputs (est.)",
+                        b.tool_outputs_tokens,
+                        cx,
+                    )),
+            )
+        })
+}
+
+fn breakdown_row(
+    color: gpui::Rgba,
+    label: &'static str,
+    tokens: u64,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .items_center()
+        .justify_between()
+        .text_xs()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(10.0)).rounded(px(2.5)).bg(color))
+                .child(div().text_color(theme.foreground).child(label)),
+        )
+        .child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child(format!("~{}", format_compact_tokens(tokens))),
+        )
 }
 
 fn stat_card(label: &'static str, value: impl Into<SharedString>, cx: &App) -> impl IntoElement {

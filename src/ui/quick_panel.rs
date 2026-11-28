@@ -2,7 +2,10 @@ use crate::ui::{
     model::{ModelChanged, MonitorModel},
     theme::apply_theme,
 };
-use context_matters::format::{format_percent, format_time};
+use context_matters::{
+    domain::CompactRisk,
+    format::{format_percent, format_time},
+};
 use gpui::{div, prelude::*, App, Context, Entity, Render, Subscription, Window};
 use gpui_component::{
     button::{Button, ButtonVariants},
@@ -111,6 +114,26 @@ impl Render for QuickPanel {
                         let percent_value =
                             t.estimated_percent.unwrap_or(0.0).clamp(0.0, 100.0) as f32;
                         let project = t.project.clone().unwrap_or_else(|| "未知專案".to_owned());
+                        let threshold = model.preferences.compact_threshold_for(t.source);
+                        let risk = t.compact_risk(threshold);
+                        let turns_left = t.estimated_turns_to_threshold(threshold);
+                        let alert_hint = match risk {
+                            CompactRisk::Imminent => Some((
+                                theme.danger_foreground,
+                                match turns_left {
+                                    Some(0) | None => "⚠ 接近 Compact，建議換視窗".to_owned(),
+                                    Some(n) => format!("⚠ 約剩 {n} 輪，建議換視窗"),
+                                },
+                            )),
+                            CompactRisk::Warning => Some((
+                                theme.warning_foreground,
+                                match turns_left {
+                                    Some(n) => format!("佔用偏高 · 約剩 {n} 輪"),
+                                    None => "Context 佔用偏高".to_owned(),
+                                },
+                            )),
+                            CompactRisk::Safe => None,
+                        };
                         v_flex()
                             .gap_2()
                             .child(
@@ -132,6 +155,15 @@ impl Render for QuickPanel {
                                     ),
                             )
                             .child(Progress::new().value(percent_value))
+                            .when_some(alert_hint, |this, (color, text)| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(color)
+                                        .child(text),
+                                )
+                            })
                             .child(div().text_xs().text_color(theme.muted_foreground).child(
                                 format!("{} · {}", project, format_time(t.observed_at.as_deref())),
                             ))

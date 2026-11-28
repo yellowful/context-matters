@@ -1,6 +1,9 @@
 use crate::{
-    domain::{AppError, Quality, SourceKind, ThreadSummary},
-    sources::ScanResult,
+    domain::{AppError, ContextBreakdown, Quality, SourceKind, ThreadSummary},
+    sources::{
+        compute_avg_tokens_per_turn, estimate_json_value_tokens, is_compaction_drop,
+        normalize_breakdown, ScanResult,
+    },
 };
 use serde_json::Value;
 use std::{
@@ -27,6 +30,7 @@ struct ThreadBuilder {
     last_event_at: String,
     rollout_paths: HashSet<PathBuf>,
     usage: Option<UsageCandidate>,
+    usage_history: Vec<(String, String, u64)>,
     had_parse_error: bool,
 }
 
@@ -57,6 +61,7 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
                 builder.last_event_at = max_timestamp(&builder.last_event_at, &file.last_event_at);
                 builder.rollout_paths.insert(entry.path().to_path_buf());
                 builder.had_parse_error |= file.had_parse_error;
+                builder.usage_history.extend(file.usage_history);
                 if let Some(candidate) = file.usage {
                     if builder
                         .usage
@@ -100,6 +105,10 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
             } else {
                 Quality::Unknown
             };
+            let mut history = builder.usage_history;
+            history.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+            let used_series: Vec<u64> = history.into_iter().map(|(_, _, used)| used).collect();
+            let avg_tokens_per_turn = compute_avg_tokens_per_turn(&used_series);
             ThreadSummary {
                 id: builder.id,
                 source: SourceKind::Codex,
@@ -115,6 +124,7 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
                 estimated_remaining,
                 observed_at,
                 rollout_count: builder.rollout_paths.len() as u32,
+                avg_tokens_per_turn,
             }
         })
         .collect();
@@ -181,6 +191,7 @@ struct RolloutScan {
     is_subagent: bool,
     last_event_at: String,
     usage: Option<UsageCandidate>,
+    usage_history: Vec<(String, String, u64)>,
     had_parse_error: bool,
 }
 
@@ -239,6 +250,7 @@ fn scan_rollout(path: &Path) -> Result<Option<RolloutScan>, AppError> {
                 is_subagent,
                 last_event_at: timestamp,
                 usage: None,
+                usage_history: Vec::new(),
                 had_parse_error: false,
             });
             continue;
@@ -260,11 +272,15 @@ fn scan_rollout(path: &Path) -> Result<Option<RolloutScan>, AppError> {
             .and_then(Value::as_u64)
             .filter(|window| *window > 0);
         if let (Some(used), Some(window)) = (used, window) {
+            let tie_break = format!("{}:{line_offset:020}", path.display());
+            current
+                .usage_history
+                .push((timestamp.clone(), tie_break.clone(), used));
             let candidate = UsageCandidate {
                 timestamp,
                 used,
                 window,
-                tie_break: format!("{}:{line_offset:020}", path.display()),
+                tie_break,
             };
             if current
                 .usage
@@ -291,6 +307,145 @@ fn usage_order(left: &UsageCandidate, right: &UsageCandidate) -> Ordering {
     left.timestamp
         .cmp(&right.timestamp)
         .then_with(|| left.tie_break.cmp(&right.tie_break))
+}
+
+pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<ContextBreakdown> {
+    let used_tokens = thread.used_tokens?;
+    let context_window = thread.context_window.filter(|w| *w > 0)?;
+    let sessions = root.join("sessions");
+    if !sessions.is_dir() {
+        return None;
+    }
+
+    let mut matching_files = Vec::new();
+    for entry in WalkDir::new(&sessions)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() || !is_rollout(entry.path()) {
+            continue;
+        }
+        if rollout_matches_thread(entry.path(), &thread.id) {
+            matching_files.push(entry.path().to_path_buf());
+        }
+    }
+    if matching_files.is_empty() {
+        return None;
+    }
+    matching_files.sort();
+
+    let mut raw_conversation = 0_u64;
+    let mut raw_tool_outputs = 0_u64;
+    let mut prev_total_tokens: Option<u64> = None;
+    let mut compaction_count = 0_u32;
+
+    for path in matching_files {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            let Ok(read) = reader.read_until(b'\n', &mut buffer) else {
+                break;
+            };
+            if read == 0 || !buffer.ends_with(b"\n") {
+                break;
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
+                continue;
+            };
+            let entry_type = value.get("type").and_then(Value::as_str);
+            if entry_type == Some("event_msg")
+                && value.pointer("/payload/type").and_then(Value::as_str) == Some("token_count")
+            {
+                if let Some(total) = value
+                    .pointer("/payload/info/last_token_usage/total_tokens")
+                    .and_then(Value::as_u64)
+                {
+                    if let Some(prev) = prev_total_tokens {
+                        if is_compaction_drop(prev, total) {
+                            raw_conversation = 0;
+                            raw_tool_outputs = 0;
+                            compaction_count = compaction_count.saturating_add(1);
+                        }
+                    }
+                    prev_total_tokens = Some(total);
+                }
+                continue;
+            }
+            if entry_type == Some("response_item") {
+                let payload = &value["payload"];
+                match payload.get("type").and_then(Value::as_str) {
+                    Some("message") => {
+                        let role = payload.get("role").and_then(Value::as_str);
+                        if matches!(role, Some("user") | Some("assistant")) {
+                            raw_conversation = raw_conversation
+                                .saturating_add(estimate_json_value_tokens(&payload["content"]));
+                        }
+                    }
+                    Some("reasoning") => {
+                        raw_conversation = raw_conversation
+                            .saturating_add(estimate_json_value_tokens(&payload["summary"]));
+                    }
+                    Some(
+                        "function_call"
+                        | "function_call_output"
+                        | "custom_tool_call"
+                        | "custom_tool_call_output",
+                    ) => {
+                        raw_tool_outputs =
+                            raw_tool_outputs.saturating_add(estimate_json_value_tokens(payload));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Some(normalize_breakdown(
+        used_tokens,
+        context_window,
+        raw_conversation,
+        raw_tool_outputs,
+        compaction_count,
+    ))
+}
+
+fn rollout_matches_thread(path: &Path, target_thread_id: &str) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+    for _ in 0..8 {
+        buffer.clear();
+        let Ok(read) = reader.read_until(b'\n', &mut buffer) else {
+            return false;
+        };
+        if read == 0 {
+            return false;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) == Some("session_meta") {
+            let payload = &value["payload"];
+            let thread_id = payload
+                .get("session_id")
+                .and_then(Value::as_str)
+                .or_else(|| payload.get("id").and_then(Value::as_str));
+            let is_subagent = payload.get("parent_thread_id").is_some()
+                || payload
+                    .get("source")
+                    .and_then(Value::as_object)
+                    .is_some_and(|source| source.contains_key("subagent"));
+            return !is_subagent && thread_id == Some(target_thread_id);
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -321,5 +476,34 @@ mod tests {
         let result = scan_source(temp.path()).expect("fixture should scan");
         assert_eq!(result.threads[0].used_tokens, Some(10));
         assert_eq!(result.threads[0].quality, Quality::Available);
+    }
+
+    #[test]
+    fn computes_breakdown_and_resets_after_compaction() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let sessions = temp.path().join("sessions/2026/09/25");
+        fs::create_dir_all(&sessions).expect("fixture directories");
+        let lines = concat!(
+            "{\"timestamp\":\"2026-09-25T08:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-1\",\"cwd\":\"/example\",\"source\":\"cli\"}}\n",
+            "{\"timestamp\":\"2026-09-25T08:01:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"old long message before compact\"}}\n",
+            "{\"timestamp\":\"2026-09-25T08:01:05Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":8000},\"model_context_window\":10000}}}\n",
+            "{\"timestamp\":\"2026-09-25T08:02:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":2000},\"model_context_window\":10000}}}\n",
+            "{\"timestamp\":\"2026-09-25T08:02:05Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"hello world!\"}}\n",
+            "{\"timestamp\":\"2026-09-25T08:02:10Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"output\":\"0123456789abcdef0123456789abcdef\"}}\n"
+        );
+        fs::write(sessions.join("rollout-compact.jsonl"), lines).expect("fixture file");
+        let result = scan_source(temp.path()).expect("fixture should scan");
+        let breakdown = analyze_thread_breakdown(temp.path(), &result.threads[0])
+            .expect("breakdown should exist");
+        assert_eq!(breakdown.compaction_count, 1);
+        assert_eq!(breakdown.total_tokens, 2000);
+        assert_eq!(
+            breakdown.system_and_tools_tokens
+                + breakdown.conversation_tokens
+                + breakdown.tool_outputs_tokens,
+            2000
+        );
+        assert!(breakdown.conversation_tokens > 0);
+        assert!(breakdown.tool_outputs_tokens > 0);
     }
 }

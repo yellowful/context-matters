@@ -1,15 +1,15 @@
 use crate::{
     domain::{
-        AppError, Preferences, SourceKind, SourceState, SourceStatus, Theme, ThreadPage,
-        ThreadSummary,
+        AppError, CompactRisk, ContextBreakdown, Preferences, SourceKind, SourceState,
+        SourceStatus, Theme, ThreadPage, ThreadSummary,
     },
     index::Store,
-    sources::{scan_source, watch_path},
+    sources::{analyze_thread_breakdown, scan_source, watch_path},
 };
 use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
     sync::{mpsc, Arc, Mutex, RwLock},
@@ -31,6 +31,13 @@ pub enum RuntimeEvent {
         revision: u64,
     },
     PreferencesUpdated(Preferences),
+    CompactAlert {
+        source: SourceKind,
+        thread_id: String,
+        title: String,
+        percent: f64,
+        turns_left: Option<u32>,
+    },
 }
 
 pub type EventSink = Arc<dyn Fn(RuntimeEvent) + Send + Sync>;
@@ -45,6 +52,8 @@ pub struct Inner {
     pub(crate) data: RwLock<HashMap<SourceKind, Snapshot>>,
     pub(crate) preferences: RwLock<Preferences>,
     watchers: Mutex<HashMap<SourceKind, RecommendedWatcher>>,
+    notified_threads: Mutex<HashSet<(SourceKind, String)>>,
+    initialized_sources: Mutex<HashSet<SourceKind>>,
     on_event: EventSink,
 }
 
@@ -87,6 +96,8 @@ impl AppState {
                 data: RwLock::new(data),
                 preferences: RwLock::new(preferences),
                 watchers: Mutex::new(HashMap::new()),
+                notified_threads: Mutex::new(HashSet::new()),
+                initialized_sources: Mutex::new(HashSet::new()),
                 on_event,
             }),
         }
@@ -212,9 +223,22 @@ impl AppState {
     }
 
     pub fn pinned_percent_label(&self) -> Option<String> {
-        self.pinned_thread()
-            .and_then(|thread| thread.estimated_percent)
-            .map(|percent| format!("{percent:.0}%"))
+        let thread = self.pinned_thread()?;
+        let percent = thread.estimated_percent?;
+        let threshold = self.preferences().compact_threshold_for(thread.source);
+        if thread.compact_risk(threshold) == CompactRisk::Imminent {
+            Some(format!("⚠ {percent:.0}%"))
+        } else {
+            Some(format!("{percent:.0}%"))
+        }
+    }
+
+    pub fn load_thread_breakdown(&self, thread: &ThreadSummary) -> Option<ContextBreakdown> {
+        let root_str = self
+            .preferences()
+            .root_for(thread.source)
+            .map(str::to_owned)?;
+        analyze_thread_breakdown(thread.source, std::path::Path::new(&root_str), thread)
     }
 
     pub fn set_source_root(
@@ -251,6 +275,24 @@ impl AppState {
     pub fn set_theme(&self, theme: Theme) -> Result<Preferences, AppError> {
         let mut preferences = self.preferences();
         preferences.theme = theme;
+        self.set_preferences(preferences.clone())?;
+        Ok(preferences)
+    }
+
+    pub fn set_notifications_enabled(&self, enabled: bool) -> Result<Preferences, AppError> {
+        let mut preferences = self.preferences();
+        preferences.notifications_enabled = enabled;
+        self.set_preferences(preferences.clone())?;
+        Ok(preferences)
+    }
+
+    pub fn set_compact_threshold(
+        &self,
+        source: SourceKind,
+        threshold: f64,
+    ) -> Result<Preferences, AppError> {
+        let mut preferences = self.preferences();
+        preferences.set_compact_threshold_for(source, threshold);
         self.set_preferences(preferences.clone())?;
         Ok(preferences)
     }
@@ -336,6 +378,7 @@ fn rescan_inner(inner: &Arc<Inner>, source: SourceKind) -> Result<(), AppError> 
             if current_root.as_deref() != Some(root_str.as_str()) {
                 return Ok(());
             }
+            let alerts = evaluate_compact_alerts(inner, source, &result.threads);
             inner.store.replace_threads(source, &result.threads)?;
             let mut data = inner.data.write().expect("state lock poisoned");
             let snapshot = data.get_mut(&source).expect("source initialized");
@@ -357,6 +400,9 @@ fn rescan_inner(inner: &Arc<Inner>, source: SourceKind) -> Result<(), AppError> 
             (inner.on_event)(RuntimeEvent::SourceStatusChanged { source, status });
             (inner.on_event)(RuntimeEvent::ThreadsInvalidated { source, revision });
             (inner.on_event)(RuntimeEvent::SnapshotUpdated { source, revision });
+            for alert in alerts {
+                (inner.on_event)(alert);
+            }
             Ok(())
         }
         Err(error) => {
@@ -371,4 +417,58 @@ fn rescan_inner(inner: &Arc<Inner>, source: SourceKind) -> Result<(), AppError> 
             Err(error)
         }
     }
+}
+
+fn evaluate_compact_alerts(
+    inner: &Arc<Inner>,
+    source: SourceKind,
+    threads: &[ThreadSummary],
+) -> Vec<RuntimeEvent> {
+    let prefs = inner
+        .preferences
+        .read()
+        .expect("preferences lock poisoned")
+        .clone();
+    let threshold = prefs.compact_threshold_for(source);
+
+    let mut initialized = inner
+        .initialized_sources
+        .lock()
+        .expect("initialized lock poisoned");
+    let is_first_scan = initialized.insert(source);
+    drop(initialized);
+
+    let mut notified = inner
+        .notified_threads
+        .lock()
+        .expect("notified lock poisoned");
+
+    let mut alerts = Vec::new();
+    for thread in threads {
+        let key = (source, thread.id.clone());
+        let risk = thread.compact_risk(threshold);
+        match risk {
+            CompactRisk::Imminent => {
+                let newly_inserted = notified.insert(key);
+                if newly_inserted && !is_first_scan && prefs.notifications_enabled {
+                    let title = thread
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "未命名對話".to_owned());
+                    alerts.push(RuntimeEvent::CompactAlert {
+                        source,
+                        thread_id: thread.id.clone(),
+                        title,
+                        percent: thread.estimated_percent.unwrap_or(threshold),
+                        turns_left: thread.estimated_turns_to_threshold(threshold),
+                    });
+                }
+            }
+            CompactRisk::Safe => {
+                notified.remove(&key);
+            }
+            CompactRisk::Warning => {}
+        }
+    }
+    alerts
 }
