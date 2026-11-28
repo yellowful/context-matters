@@ -141,6 +141,7 @@ impl Render for MainWindow {
         let status = model.status.clone();
         let threads = model.threads.clone();
         let active_source = model.active_source();
+        let visible_sources = model.preferences.enabled_sources_ordered();
         let selected_id = model.selected_id.clone();
         let selected = model.selected_thread().cloned();
         let pinned_id = model.preferences.pinned_thread_id.clone();
@@ -197,33 +198,30 @@ impl Render for MainWindow {
                             })),
                     ),
             )
-            .child(
-                h_flex()
+            .when(visible_sources.len() > 1, |this| {
+                let mut tabs = h_flex()
                     .gap_1()
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().child(source_button(
-                        "source-codex",
-                        "Codex",
-                        active_source == SourceKind::Codex,
-                        cx.listener(|this, _, _, cx| {
+                    .border_color(theme.border);
+                for source in visible_sources.iter().copied() {
+                    let id = match source {
+                        SourceKind::Codex => "source-codex",
+                        SourceKind::Antigravity => "source-antigravity",
+                    };
+                    tabs = tabs.child(div().flex_1().child(source_button(
+                        id,
+                        source.display_name(),
+                        active_source == source,
+                        cx.listener(move |this, _, _, cx| {
                             this.model
-                                .update(cx, |m, cx| m.set_active_source(SourceKind::Codex, cx));
+                                .update(cx, |m, cx| m.set_active_source(source, cx));
                         }),
-                    )))
-                    .child(div().flex_1().child(source_button(
-                        "source-antigravity",
-                        "Antigravity",
-                        active_source == SourceKind::Antigravity,
-                        cx.listener(|this, _, _, cx| {
-                            this.model.update(cx, |m, cx| {
-                                m.set_active_source(SourceKind::Antigravity, cx)
-                            });
-                        }),
-                    ))),
-            )
+                    )));
+                }
+                this.child(tabs)
+            })
             .when(!no_source, |this| {
                 this.child(
                     v_flex()
@@ -516,6 +514,38 @@ impl Render for MainWindow {
                                     this.model.update(cx, |m, cx| m.close_settings(cx));
                                 })),
                         ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("顯示的 Agent"),
+                        )
+                        .child({
+                            let mut row = h_flex().gap_1();
+                            for source in SourceKind::ALL {
+                                let enabled = visible_sources.contains(&source);
+                                let is_last_enabled = enabled && visible_sources.len() <= 1;
+                                let id = match source {
+                                    SourceKind::Codex => "toggle-source-codex",
+                                    SourceKind::Antigravity => "toggle-source-antigravity",
+                                };
+                                let btn = Button::new(id)
+                                    .xsmall()
+                                    .label(source.display_name())
+                                    .disabled(is_last_enabled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.model.update(cx, |m, cx| {
+                                            m.set_source_enabled(source, !enabled, cx)
+                                        });
+                                    }));
+                                row = row.child(if enabled { btn.primary() } else { btn });
+                            }
+                            row
+                        }),
                 )
                 .child(
                     Button::new("change-source-dir")

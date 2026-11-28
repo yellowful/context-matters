@@ -256,6 +256,13 @@ impl MonitorModel {
         }
     }
 
+    pub fn set_source_enabled(&mut self, source: SourceKind, enabled: bool, cx: &mut Context<Self>) {
+        if let Err(err) = self.state.set_source_enabled(source, enabled) {
+            self.error = Some(err.message);
+            cx.notify();
+        }
+    }
+
     pub fn set_source_root(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let source = self.active_source();
         self.loading = true;

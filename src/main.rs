@@ -96,6 +96,9 @@ fn main() {
             }
         }
     }
+    if preferences.ensure_valid_active_source() {
+        prefs_changed = true;
+    }
     if prefs_changed {
         let _ = store.save_preferences(&preferences);
     }
@@ -115,7 +118,8 @@ fn main() {
     );
 
     for source in SourceKind::ALL {
-        if state.preferences().root_for(source).is_some() {
+        let prefs = state.preferences();
+        if prefs.is_source_enabled(source) && prefs.root_for(source).is_some() {
             let bg_state = state.clone();
             std::thread::spawn(move || {
                 let _ = bg_state.rescan_and_publish(source);

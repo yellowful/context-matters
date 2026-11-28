@@ -4,7 +4,7 @@ use crate::{
         SourceStatus, Theme, ThreadPage, ThreadSummary,
     },
     index::Store,
-    sources::{analyze_thread_breakdown, scan_source, watch_path},
+    sources::{analyze_thread_breakdown, detect_default_root, scan_source, watch_path},
 };
 use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -217,9 +217,12 @@ impl AppState {
 
     pub fn pinned_thread(&self) -> Option<ThreadSummary> {
         let prefs = self.preferences();
-        let pinned_id = prefs.pinned_thread_id?;
+        let pinned_id = prefs.pinned_thread_id.as_deref()?;
         let source = prefs.pinned_source.unwrap_or(SourceKind::Codex);
-        self.get_thread_snapshot(source, &pinned_id)
+        if !prefs.is_source_enabled(source) {
+            return None;
+        }
+        self.get_thread_snapshot(source, pinned_id)
     }
 
     pub fn pinned_percent_label(&self) -> Option<String> {
@@ -295,6 +298,45 @@ impl AppState {
         preferences.set_compact_threshold_for(source, threshold);
         self.set_preferences(preferences.clone())?;
         Ok(preferences)
+    }
+
+    pub fn set_source_enabled(
+        &self,
+        source: SourceKind,
+        enabled: bool,
+    ) -> Result<Preferences, AppError> {
+        let mut preferences = self.preferences();
+        if !preferences.set_source_enabled(source, enabled) {
+            return Ok(preferences);
+        }
+        if enabled && preferences.root_for(source).is_none() {
+            if let Some(candidate) = detect_default_root(source) {
+                preferences
+                    .set_root_for(source, Some(candidate.to_string_lossy().into_owned()));
+            }
+        }
+        let has_root = preferences.root_for(source).is_some();
+        self.set_preferences(preferences.clone())?;
+        if enabled {
+            if has_root {
+                let bg_state = self.clone();
+                std::thread::spawn(move || {
+                    let _ = bg_state.rescan_and_publish(source);
+                });
+                let _ = self.start_watcher(source);
+            }
+        } else {
+            self.stop_watcher(source);
+        }
+        Ok(preferences)
+    }
+
+    pub fn stop_watcher(&self, source: SourceKind) {
+        self.inner
+            .watchers
+            .lock()
+            .expect("watcher lock poisoned")
+            .remove(&source);
     }
 
     pub fn rescan_and_publish(&self, source: SourceKind) -> Result<(), AppError> {
@@ -429,6 +471,9 @@ fn evaluate_compact_alerts(
         .read()
         .expect("preferences lock poisoned")
         .clone();
+    if !prefs.is_source_enabled(source) {
+        return Vec::new();
+    }
     let threshold = prefs.compact_threshold_for(source);
 
     let mut initialized = inner

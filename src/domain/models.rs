@@ -161,6 +161,10 @@ pub enum SourceState {
     Error,
 }
 
+fn default_enabled_sources() -> Vec<SourceKind> {
+    SourceKind::ALL.to_vec()
+}
+
 fn default_notifications_enabled() -> bool {
     true
 }
@@ -178,6 +182,8 @@ fn default_antigravity_compact_threshold() -> f64 {
 pub struct Preferences {
     #[serde(default)]
     pub active_source: SourceKind,
+    #[serde(default = "default_enabled_sources")]
+    pub enabled_sources: Vec<SourceKind>,
     #[serde(default, alias = "sourceRoot")]
     pub codex_root: Option<String>,
     #[serde(default)]
@@ -195,6 +201,60 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    pub fn enabled_sources_ordered(&self) -> Vec<SourceKind> {
+        let ordered: Vec<SourceKind> = SourceKind::ALL
+            .into_iter()
+            .filter(|source| self.enabled_sources.contains(source))
+            .collect();
+        if ordered.is_empty() {
+            SourceKind::ALL.to_vec()
+        } else {
+            ordered
+        }
+    }
+
+    pub fn is_source_enabled(&self, source: SourceKind) -> bool {
+        self.enabled_sources_ordered().contains(&source)
+    }
+
+    pub fn set_source_enabled(&mut self, source: SourceKind, enabled: bool) -> bool {
+        let mut ordered = self.enabled_sources_ordered();
+        if enabled {
+            if ordered.contains(&source) {
+                return false;
+            }
+            ordered.push(source);
+            self.enabled_sources = SourceKind::ALL
+                .into_iter()
+                .filter(|candidate| ordered.contains(candidate))
+                .collect();
+            true
+        } else {
+            if !ordered.contains(&source) || ordered.len() <= 1 {
+                return false;
+            }
+            ordered.retain(|candidate| *candidate != source);
+            self.enabled_sources = ordered;
+            if self.active_source == source {
+                if let Some(first) = self.enabled_sources.first().copied() {
+                    self.active_source = first;
+                }
+            }
+            true
+        }
+    }
+
+    pub fn ensure_valid_active_source(&mut self) -> bool {
+        let ordered = self.enabled_sources_ordered();
+        if !ordered.contains(&self.active_source) {
+            if let Some(first) = ordered.first().copied() {
+                self.active_source = first;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn root_for(&self, source: SourceKind) -> Option<&str> {
         match source {
             SourceKind::Codex => self.codex_root.as_deref(),
@@ -229,6 +289,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             active_source: SourceKind::Codex,
+            enabled_sources: default_enabled_sources(),
             codex_root: None,
             antigravity_root: None,
             pinned_thread_id: None,
@@ -335,5 +396,25 @@ mod tests {
         assert!(prefs.notifications_enabled);
         assert_eq!(prefs.codex_compact_threshold, 85.0);
         assert_eq!(prefs.antigravity_compact_threshold, 75.0);
+        assert_eq!(prefs.enabled_sources_ordered(), SourceKind::ALL.to_vec());
+    }
+
+    #[test]
+    fn toggle_enabled_sources_switches_active_and_keeps_at_least_one() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.active_source, SourceKind::Codex);
+
+        assert!(prefs.set_source_enabled(SourceKind::Codex, false));
+        assert_eq!(prefs.enabled_sources_ordered(), vec![SourceKind::Antigravity]);
+        assert_eq!(prefs.active_source, SourceKind::Antigravity);
+
+        assert!(!prefs.set_source_enabled(SourceKind::Antigravity, false));
+        assert_eq!(prefs.enabled_sources_ordered(), vec![SourceKind::Antigravity]);
+
+        assert!(prefs.set_source_enabled(SourceKind::Codex, true));
+        assert_eq!(
+            prefs.enabled_sources_ordered(),
+            vec![SourceKind::Codex, SourceKind::Antigravity]
+        );
     }
 }
