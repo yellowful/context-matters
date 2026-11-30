@@ -5,12 +5,15 @@ use crate::{
         normalize_breakdown, ScanResult,
     },
 };
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     fs::{self, File},
     io::{BufRead, BufReader},
     path::Path,
+    time::Duration,
 };
 
 #[derive(Debug, Clone)]
@@ -22,9 +25,17 @@ struct UsageCandidate {
     tie_break: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+struct ConversationSummaryMeta {
+    title: Option<String>,
+    cwd: Option<String>,
+    is_subagent: bool,
+}
+
 pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
     let canonical = validate_source(root)?;
     let brain_dir = canonical.join("brain");
+    let db_meta = load_conversation_metadata(&canonical.join("conversation_summaries.db"));
     let mut scanned_files = 0;
     let mut unreadable_files = 0;
     let mut items = Vec::new();
@@ -43,6 +54,10 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
         if conversation_id.starts_with('.') {
             continue;
         }
+        let meta = db_meta.get(&conversation_id);
+        if meta.is_some_and(|m| m.is_subagent) {
+            continue;
+        }
         let transcript_path = entry
             .path()
             .join(".system_generated")
@@ -52,7 +67,7 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
             continue;
         }
         scanned_files += 1;
-        match scan_transcript(&conversation_id, &transcript_path) {
+        match scan_transcript(&conversation_id, &transcript_path, meta) {
             Ok(Some(summary)) => items.push(summary),
             Ok(None) => {}
             Err(_) => unreadable_files += 1,
@@ -90,12 +105,115 @@ fn validate_source(root: &Path) -> Result<std::path::PathBuf, AppError> {
     Ok(canonical)
 }
 
-fn scan_transcript(conversation_id: &str, path: &Path) -> Result<Option<ThreadSummary>, AppError> {
+fn load_conversation_metadata(db_path: &Path) -> HashMap<String, ConversationSummaryMeta> {
+    if !db_path.is_file() {
+        return HashMap::new();
+    }
+    let Ok(conn) = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return HashMap::new();
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(200));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth FROM conversation_summaries",
+    ) else {
+        return HashMap::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, i64>(4)?,
+        ))
+    }) else {
+        return HashMap::new();
+    };
+
+    let mut metadata = HashMap::new();
+    for (id, raw_title, raw_workspace_uris, parent_id, nesting_depth) in rows.flatten() {
+        let title = {
+            let trimmed = raw_title.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        let cwd = parse_first_workspace_path(&raw_workspace_uris);
+        let is_subagent = !parent_id.trim().is_empty() || nesting_depth > 0;
+        metadata.insert(
+            id,
+            ConversationSummaryMeta {
+                title,
+                cwd,
+                is_subagent,
+            },
+        );
+    }
+    metadata
+}
+
+fn parse_first_workspace_path(raw_workspace_uris: &str) -> Option<String> {
+    let uris: Vec<String> = serde_json::from_str(raw_workspace_uris).ok()?;
+    for uri in uris {
+        let trimmed = uri.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path_str = if let Some(rest) = trimmed.strip_prefix("file://") {
+            percent_decode(rest)
+        } else {
+            trimmed.to_owned()
+        };
+        let normalized = if path_str.len() > 1 {
+            path_str.trim_end_matches('/').to_owned()
+        } else {
+            path_str
+        };
+        if !normalized.is_empty() {
+            return Some(normalized);
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn scan_transcript(
+    conversation_id: &str,
+    path: &Path,
+    meta: Option<&ConversationSummaryMeta>,
+) -> Result<Option<ThreadSummary>, AppError> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut buffer = Vec::new();
     let mut offset = 0_u64;
-    let mut title: Option<String> = None;
+    let mut title: Option<String> = meta.and_then(|m| m.title.clone());
     let mut last_event_at = String::new();
     let mut usage: Option<UsageCandidate> = None;
     let mut usage_history: Vec<(String, u64, u64)> = Vec::new();
@@ -216,13 +334,20 @@ fn scan_transcript(conversation_id: &str, path: &Path) -> Result<Option<ThreadSu
     let used_series: Vec<u64> = usage_history.into_iter().map(|(_, _, used)| used).collect();
     let avg_tokens_per_turn = compute_avg_tokens_per_turn(&used_series);
 
+    let workspace_cwd = meta.and_then(|m| m.cwd.clone());
+    let project = workspace_cwd
+        .as_deref()
+        .and_then(|cwd| Path::new(cwd).file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let cwd = workspace_cwd.or_else(|| path.parent().map(|p| p.to_string_lossy().into_owned()));
+
     Ok(Some(ThreadSummary {
         id: conversation_id.to_owned(),
         source: SourceKind::Antigravity,
         model,
         title,
-        cwd: path.parent().map(|p| p.to_string_lossy().into_owned()),
-        project: None,
+        cwd,
+        project,
         last_event_at,
         quality,
         used_tokens,
@@ -459,5 +584,104 @@ mod tests {
         let breakdown = analyze_thread_breakdown(temp.path(), &result.threads[0])
             .expect("breakdown should exist");
         assert_eq!(breakdown.compaction_count, 1);
+    }
+
+    #[test]
+    fn loads_metadata_from_conversation_summaries_db_and_filters_subagents() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let logs_a = temp.path().join("brain/conv-plan/.system_generated/logs");
+        let logs_b = temp.path().join("brain/conv-fallback/.system_generated/logs");
+        let logs_sub = temp.path().join("brain/conv-subagent/.system_generated/logs");
+        fs::create_dir_all(&logs_a).expect("logs a");
+        fs::create_dir_all(&logs_b).expect("logs b");
+        fs::create_dir_all(&logs_sub).expect("logs sub");
+
+        fs::write(
+            logs_a.join("transcript.jsonl"),
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-11-28T01:00:00Z\",\"content\":\"<USER_REQUEST>\\n/plan\\n</USER_REQUEST>\"}\n",
+        )
+        .expect("transcript a");
+        fs::write(
+            logs_b.join("transcript.jsonl"),
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-11-28T01:01:00Z\",\"content\":\"<USER_REQUEST>\\nFallback title from prompt\\n</USER_REQUEST>\"}\n",
+        )
+        .expect("transcript b");
+        fs::write(
+            logs_sub.join("transcript.jsonl"),
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-11-28T01:02:00Z\",\"content\":\"<USER_REQUEST>\\nSubagent task\\n</USER_REQUEST>\"}\n",
+        )
+        .expect("transcript sub");
+
+        let db_path = temp.path().join("conversation_summaries.db");
+        let conn = Connection::open(&db_path).expect("open db");
+        conn.execute(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                workspace_uris TEXT NOT NULL DEFAULT '[]',
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                nesting_depth INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        )
+        .expect("create table");
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (
+                "conv-plan",
+                "Software Release Planning and Versioning",
+                "[\"file:///Users/ricardo/my%20projects/context-matters\"]",
+                "",
+                0,
+            ),
+        )
+        .expect("insert row a");
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth) VALUES (?1, ?2, ?3, ?4, ?5)",
+            ("conv-fallback", "", "[]", "", 0),
+        )
+        .expect("insert row b");
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (
+                "conv-subagent",
+                "Child task",
+                "[\"file:///Users/ricardo/my%20projects/context-matters\"]",
+                "conv-plan",
+                1,
+            ),
+        )
+        .expect("insert row sub");
+        drop(conn);
+
+        let result = scan_source(temp.path()).expect("should scan");
+        assert_eq!(result.scanned_files, 2);
+        assert_eq!(result.threads.len(), 2);
+
+        let plan_thread = result
+            .threads
+            .iter()
+            .find(|t| t.id == "conv-plan")
+            .expect("conv-plan");
+        assert_eq!(
+            plan_thread.title.as_deref(),
+            Some("Software Release Planning and Versioning")
+        );
+        assert_eq!(
+            plan_thread.cwd.as_deref(),
+            Some("/Users/ricardo/my projects/context-matters")
+        );
+        assert_eq!(plan_thread.project.as_deref(), Some("context-matters"));
+
+        let fallback_thread = result
+            .threads
+            .iter()
+            .find(|t| t.id == "conv-fallback")
+            .expect("conv-fallback");
+        assert_eq!(
+            fallback_thread.title.as_deref(),
+            Some("Fallback title from prompt")
+        );
+        assert_eq!(fallback_thread.project, None);
     }
 }

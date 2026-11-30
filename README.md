@@ -1,46 +1,48 @@
+English | [繁體中文](README.zh-TW.md)
+
 # Context Matters
 
-Context Matters 是 macOS 上的本機 AI Agent Context Window 監看工具，目前支援 **Codex** 與 **Antigravity**。它以唯讀方式解析本機對話紀錄，顯示各對話最新的 context 佔用估算、組成結構、消耗速率與 Compact 風險提醒。
+Context Matters is a local AI Agent Context Window monitor for macOS, currently supporting **Codex** and **Antigravity**. It parses local conversation logs in read-only mode to display each thread's latest context usage estimate, composition breakdown, burn rate, and compaction risk alerts.
 
-## 技術架構
+## Architecture
 
-- **GPUI** + **`gpui-component`**（純 Rust、Metal GPU 加速原生 macOS 介面）
-- **tray-icon**（macOS 選單列圖示、固定對話即時百分比與警戒標示、右鍵選單與快速面板）
-- **rusqlite**（SQLite 摘要快取與偏好設定持久化）
-- **notify**（檔案監聽，300ms debounce、2 秒最大等待）
+- **GPUI** + **`gpui-component`** (pure Rust, Metal GPU-accelerated native macOS UI)
+- **tray-icon** (macOS menu bar icon, live percentage & alert indicators for pinned threads, context menu, and quick panel)
+- **rusqlite** (SQLite summary cache and preferences persistence)
+- **notify** (filesystem watcher with 300ms debounce and 2s max wait)
 
-## 已完成
+## Features
 
-- **多 Agent 來源支援**：
-  - 自動偵測 **Codex**（`CODEX_HOME` 或 `~/.codex`）與 **Antigravity**（`ANTIGRAVITY_HOME` 或 `~/.gemini/antigravity`），也可於設定中透過原生目錄選擇器另選資料目錄
-  - 可於設定中自由開啟／隱藏要監控的 Agent；僅啟用單一 Agent 時自動隱藏分頁列，並停止已停用來源的背景監聽與通知
-- **Context 解析與分析**：
-  - Codex：新舊 `session_meta` 相容、主對話／子代理分類、跨 rollout 合併
-  - Antigravity：解析本機對話 transcript 與模型 context window 對應
-  - 最新有效 token 估算、未知／部分損壞狀態、超過窗口顯示規則
-  - Context 組成拆解（系統與工具、對話內容、工具輸出）與 compaction 次數統計
-- **Compact 風險預警**：
-  - 依近期對話計算平均每輪消耗（burn rate）與預估剩餘輪數
-  - 支援依各 Agent 分別調整警戒門檻（Codex 80% / 85% / 90%、Antigravity 70% / 75% / 80%）
-  - macOS 原生 Compact 風險通知（可於設定中開關）
-- **介面與體驗**：
-  - 主視窗、macOS 選單列、快速面板、明暗／跟隨系統外觀
-  - 名稱、專案、模型、路徑與完整 ID 搜尋（支援 `Cmd+K` 快速聚焦、`Esc` 關閉設定）
-  - 單鍵複製對話 ID、固定追蹤對話
-  - 檔案 watcher（300ms debounce、2 秒最大等待）與手動重新掃描
-- **打包與測試**：
-  - 提供 macOS `.app` 打包腳本（`scripts/bundle-macos.sh`）
-  - 去識別 fixtures 與 Rust 單元測試
+- **Multi-Agent Source Support**:
+  - Automatically detects **Codex** (`CODEX_HOME` or `~/.codex`) and **Antigravity** (`ANTIGRAVITY_HOME` or `~/.gemini/antigravity`), with native directory picker support in Settings to choose custom data directories
+  - Toggle monitored agents on or off in Settings; automatically hides the tab bar when only one agent is enabled, and stops background watching and notifications for disabled sources
+- **Context Parsing & Analysis**:
+  - Codex: legacy and modern `session_meta` compatibility, main thread / subagent classification, and cross-rollout merging
+  - Antigravity: local conversation transcript parsing and model context window mapping (see [Antigravity Context Window](docs/antigravity-context-window.md))
+  - Latest valid token estimation, unknown / partial corruption states, and over-window display rules
+  - Context composition breakdown (system & tools, conversation, tool output) and compaction count tracking
+- **Compaction Risk Alerts**:
+  - Calculates average per-turn token consumption (burn rate) and estimated remaining turns from recent activity
+  - Per-agent configurable warning thresholds (Codex: 80% / 85% / 90%, Antigravity: 70% / 75% / 80%)
+  - Native macOS compaction risk notifications (can be toggled in Settings)
+- **UI & Experience**:
+  - Main window, macOS menu bar, quick panel, and Light / Dark / System appearance modes
+  - Search by name, project, model, path, and full ID (`Cmd+K` to focus search, `Esc` to close Settings)
+  - One-click thread ID copy and pinned thread tracking
+  - Filesystem watcher (300ms debounce, 2s max wait) and manual rescan
+- **Packaging & Testing**:
+  - macOS `.app` bundling script (`scripts/bundle-macos.sh`)
+  - Anonymized test fixtures and Rust unit tests
 
-## 開發
+## Development
 
-需求：macOS、Rust 1.92+。
+Requirements: macOS, Rust 1.92+.
 
 ```bash
 cargo run
 ```
 
-驗證：
+Verification:
 
 ```bash
 cargo fmt -- --check
@@ -48,30 +50,30 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-打包 macOS `.app`：
+Bundle macOS `.app`:
 
 ```bash
 ./scripts/bundle-macos.sh
 ```
 
-## 版本管理與發布
+## Versioning & Releases
 
-本專案採用 [Semantic Versioning](https://semver.org/)，以 `Cargo.toml` 的 `version` 作為唯一版本來源（GUI 與 macOS `.app` 打包皆自動同步）。完整版本紀錄請見 [CHANGELOG.md](CHANGELOG.md)。
+This project follows [Semantic Versioning](https://semver.org/), using `version` in `Cargo.toml` as the single source of truth (automatically synced to the GUI and macOS `.app` bundle). See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
-發布新版本：
+To cut a new release:
 
 ```bash
-# 先更新 CHANGELOG.md 並提交變更，再執行：
+# Update CHANGELOG.md (and CHANGELOG.zh-TW.md) and commit changes first, then run:
 ./scripts/release.sh 0.1.0 --bundle
 ```
 
-## 授權條款
+## License
 
-本專案採用 [MIT License](LICENSE) 開源授權。
+Licensed under the [MIT License](LICENSE).
 
-## 尚未完成
+## Roadmap / Known Limitations
 
-- watcher 目前會在事件合併後重掃摘要，尚未落實逐檔 byte offset 與低頻補掃
-- 快速面板目前由系統置中，尚未依 tray 與多螢幕邊界定位
-- 跨 rollout 歷史圖表與開機自動啟動
-- 1,000 threads／5,000 rollouts 的正式效能與長時間資源量測
+- The watcher currently rescans summaries after event coalescing; per-file byte-offset incremental reading and low-frequency reconciliation scans are not yet implemented
+- The quick panel is currently centered by the system rather than positioned relative to the tray icon and multi-display bounds
+- Cross-rollout history charts and launch-at-login support
+- Formal performance and long-running resource benchmarks for 1,000 threads / 5,000 rollouts
