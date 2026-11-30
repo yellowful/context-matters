@@ -264,20 +264,31 @@ impl MonitorModel {
         }
     }
 
-    pub fn set_source_root(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let source = self.active_source();
-        self.loading = true;
-        self.settings_open = false;
-        cx.notify();
+    pub fn source_root(&self, source: SourceKind) -> Option<String> {
+        self.state.snapshot_for(source).status.root
+    }
+
+    pub fn set_source_root(&mut self, source: SourceKind, path: PathBuf, cx: &mut Context<Self>) {
+        let is_active = source == self.active_source();
+        if is_active {
+            self.loading = true;
+            cx.notify();
+        }
         match self.state.set_source_root(source, path) {
             Ok(status) => {
-                self.status = status;
-                self.query.clear();
-                self.loading = false;
-                self.reload_threads(cx);
+                if is_active {
+                    self.status = status;
+                    self.query.clear();
+                    self.loading = false;
+                    self.reload_threads(cx);
+                } else {
+                    cx.notify();
+                }
             }
             Err(err) => {
-                self.loading = false;
+                if is_active {
+                    self.loading = false;
+                }
                 self.error = Some(err.message);
                 cx.notify();
             }

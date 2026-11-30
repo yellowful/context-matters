@@ -9,12 +9,13 @@ use context_matters::{
 };
 use gpui::{
     actions, div, prelude::*, px, App, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    PathPromptOptions, Render, SharedString, Subscription, Window,
+    MouseButton, PathPromptOptions, Render, SharedString, Subscription, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
+    switch::Switch,
     v_flex, ActiveTheme, Disableable, Sizable, StyledExt,
 };
 use std::time::Duration;
@@ -81,8 +82,7 @@ impl MainWindow {
         .detach();
     }
 
-    fn choose_source(&mut self, cx: &mut Context<Self>) {
-        let source = self.model.read(cx).active_source();
+    fn choose_source(&mut self, source: SourceKind, cx: &mut Context<Self>) {
         let prompt = format!("選擇 {} 資料目錄", source.display_name());
         let paths_rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -94,7 +94,7 @@ impl MainWindow {
         cx.spawn(async move |_this, cx| {
             if let Ok(Ok(Some(paths))) = paths_rx.await {
                 if let Some(path) = paths.into_iter().next() {
-                    let _ = model.update(cx, |m, cx| m.set_source_root(path, cx));
+                    let _ = model.update(cx, |m, cx| m.set_source_root(source, path, cx));
                 }
             }
         })
@@ -389,8 +389,8 @@ impl Render for MainWindow {
                     Button::new("choose-source-empty")
                         .primary()
                         .label("選擇目錄")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.choose_source(cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_source(active_source, cx);
                         })),
                 )
                 .into_any_element()
@@ -483,12 +483,32 @@ impl Render for MainWindow {
             )
             .child(main_content);
 
+        let settings_backdrop = settings_open.then(|| {
+            div()
+                .id("settings-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.model.update(cx, |m, cx| m.close_settings(cx));
+                        cx.stop_propagation();
+                    }),
+                )
+        });
+
         let settings_popover = settings_open.then(|| {
+            let source_roots: Vec<(SourceKind, Option<String>)> = SourceKind::ALL
+                .into_iter()
+                .map(|source| (source, self.model.read(cx).source_root(source)))
+                .collect();
+            let home_dir = std::env::var("HOME").ok();
+
             v_flex()
                 .absolute()
                 .top(px(56.0))
                 .left(px(16.0))
-                .w(px(268.0))
+                .w(px(300.0))
                 .gap_3()
                 .p_4()
                 .rounded_lg()
@@ -496,6 +516,10 @@ impl Render for MainWindow {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .shadow_lg()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .child(
                     h_flex()
                         .justify_between()
@@ -519,43 +543,91 @@ impl Render for MainWindow {
                 )
                 .child(
                     v_flex()
-                        .gap_1()
+                        .gap_2()
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("顯示的 Agent"),
+                                .child("Agent 與資料目錄"),
                         )
                         .child({
-                            let mut row = h_flex().gap_1();
-                            for source in SourceKind::ALL {
+                            let mut list = v_flex().gap_2();
+                            for (source, root) in source_roots {
                                 let enabled = visible_sources.contains(&source);
                                 let is_last_enabled = enabled && visible_sources.len() <= 1;
-                                let id = match source {
-                                    SourceKind::Codex => "toggle-source-codex",
-                                    SourceKind::Antigravity => "toggle-source-antigravity",
+                                let (switch_id, dir_btn_id) = match source {
+                                    SourceKind::Codex => {
+                                        ("toggle-source-codex", "change-source-dir-codex")
+                                    }
+                                    SourceKind::Antigravity => (
+                                        "toggle-source-antigravity",
+                                        "change-source-dir-antigravity",
+                                    ),
                                 };
-                                let btn = Button::new(id)
-                                    .xsmall()
-                                    .label(source.display_name())
-                                    .disabled(is_last_enabled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.model.update(cx, |m, cx| {
-                                            m.set_source_enabled(source, !enabled, cx)
-                                        });
-                                    }));
-                                row = row.child(if enabled { btn.primary() } else { btn });
+                                let display_path = match root {
+                                    Some(path) => {
+                                        if let Some(home) = home_dir.as_deref() {
+                                            if let Some(rest) = path.strip_prefix(home) {
+                                                format!("~{rest}")
+                                            } else {
+                                                path
+                                            }
+                                        } else {
+                                            path
+                                        }
+                                    }
+                                    None => "尚未設定資料目錄".to_string(),
+                                };
+                                let item = v_flex()
+                                    .gap_1()
+                                    .p_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Switch::new(switch_id)
+                                                    .small()
+                                                    .checked(enabled)
+                                                    .disabled(is_last_enabled)
+                                                    .label(source.display_name())
+                                                    .on_click(cx.listener(
+                                                        move |this, checked, _, cx| {
+                                                            let next = *checked;
+                                                            this.model.update(cx, |m, cx| {
+                                                                m.set_source_enabled(
+                                                                    source, next, cx,
+                                                                )
+                                                            });
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new(dir_btn_id)
+                                                    .xsmall()
+                                                    .label("變更目錄")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.choose_source(source, cx);
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(display_path),
+                                    );
+                                list = list.child(item);
                             }
-                            row
+                            list
                         }),
-                )
-                .child(
-                    Button::new("change-source-dir")
-                        .small()
-                        .label(format!("變更 {} 資料目錄", active_source.display_name()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.choose_source(cx);
-                        })),
                 )
                 .child(
                     v_flex()
@@ -693,6 +765,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_close_settings))
             .child(h_flex().size_full().child(sidebar).child(main_pane))
+            .children(settings_backdrop)
             .children(settings_popover)
     }
 }

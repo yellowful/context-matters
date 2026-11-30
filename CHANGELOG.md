@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-30
+
+### Changed
+
+- **Settings Panel Agent & Directory Controls**:
+  - Replaced the ambiguous three-state agent toggle buttons with per-agent rows featuring a native `Switch` toggle, an independent **Change Directory** button, and the current data directory path (`~`-shortened) so any agent's directory can be configured without switching tabs
+- **Antigravity Metadata & Documentation**:
+  - Load Antigravity conversation metadata from SQLite
+  - Made English documentation primary with Traditional Chinese links
+
 ## [0.1.0] - 2026-11-28
 
 ### Added
