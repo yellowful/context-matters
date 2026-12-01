@@ -383,10 +383,15 @@ pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<C
     let file = File::open(&path).ok()?;
     let mut reader = BufReader::new(file);
     let mut buffer = Vec::new();
-    let mut raw_conversation = 0_u64;
-    let mut raw_tool_outputs = 0_u64;
-    let mut prev_total_tokens: Option<u64> = None;
-    let mut compaction_count = 0_u32;
+
+    struct StepContribution {
+        step_index: Option<u64>,
+        conv_tokens: u64,
+        tool_tokens: u64,
+        prompt_tokens: Option<u64>,
+    }
+
+    let mut steps: Vec<StepContribution> = Vec::new();
 
     loop {
         buffer.clear();
@@ -399,11 +404,25 @@ pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<C
         let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
             continue;
         };
+        let step_index = value.get("step_index").and_then(Value::as_u64);
+        if let Some(idx) = step_index {
+            if steps
+                .last()
+                .and_then(|s| s.step_index)
+                .is_some_and(|last_idx| idx <= last_idx)
+            {
+                steps.retain(|s| s.step_index.is_none_or(|prev_idx| prev_idx < idx));
+            }
+        }
+
+        let mut conv_tokens = 0_u64;
+        let mut tool_tokens = 0_u64;
+        let mut prompt_tokens = None;
+
         let entry_type = value.get("type").and_then(Value::as_str);
         match entry_type {
             Some("USER_INPUT") => {
-                raw_conversation =
-                    raw_conversation.saturating_add(estimate_json_value_tokens(&value["content"]));
+                conv_tokens = estimate_json_value_tokens(&value["content"]);
             }
             Some("PLANNER_RESPONSE") => {
                 if let Some(input) = value.get("input_tokens").and_then(Value::as_u64) {
@@ -411,33 +430,50 @@ pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<C
                         .get("cache_read_tokens")
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
-                    let prompt_tokens = input.saturating_add(cache_read);
-                    if let Some(prev) = prev_total_tokens {
-                        if is_compaction_drop(prev, prompt_tokens) {
-                            raw_conversation = 0;
-                            raw_tool_outputs = 0;
-                            compaction_count = compaction_count.saturating_add(1);
-                        }
-                    }
-                    prev_total_tokens = Some(prompt_tokens);
+                    prompt_tokens = Some(input.saturating_add(cache_read));
                 }
                 for key in ["response", "thinking", "content"] {
                     if let Some(field) = value.get(key) {
-                        raw_conversation =
-                            raw_conversation.saturating_add(estimate_json_value_tokens(field));
+                        conv_tokens = conv_tokens.saturating_add(estimate_json_value_tokens(field));
                     }
                 }
                 if let Some(tool_calls) = value.get("tool_calls") {
-                    raw_tool_outputs =
-                        raw_tool_outputs.saturating_add(estimate_json_value_tokens(tool_calls));
+                    tool_tokens =
+                        tool_tokens.saturating_add(estimate_json_value_tokens(tool_calls));
                 }
             }
             Some(other) if other.contains("TOOL") || other.contains("COMMAND") => {
-                raw_tool_outputs =
-                    raw_tool_outputs.saturating_add(estimate_json_value_tokens(&value));
+                tool_tokens = estimate_json_value_tokens(&value);
             }
             _ => {}
         }
+
+        steps.push(StepContribution {
+            step_index,
+            conv_tokens,
+            tool_tokens,
+            prompt_tokens,
+        });
+    }
+
+    let mut raw_conversation = 0_u64;
+    let mut raw_tool_outputs = 0_u64;
+    let mut prev_prompt_tokens: Option<u64> = None;
+    let mut compaction_count = 0_u32;
+
+    for step in steps {
+        if let Some(prompt) = step.prompt_tokens {
+            if let Some(prev) = prev_prompt_tokens {
+                if is_compaction_drop(prev, prompt) {
+                    raw_conversation = 0;
+                    raw_tool_outputs = 0;
+                    compaction_count = compaction_count.saturating_add(1);
+                }
+            }
+            prev_prompt_tokens = Some(prompt);
+        }
+        raw_conversation = raw_conversation.saturating_add(step.conv_tokens);
+        raw_tool_outputs = raw_tool_outputs.saturating_add(step.tool_tokens);
     }
 
     Some(normalize_breakdown(
@@ -590,8 +626,12 @@ mod tests {
     fn loads_metadata_from_conversation_summaries_db_and_filters_subagents() {
         let temp = tempfile::tempdir().expect("temp dir");
         let logs_a = temp.path().join("brain/conv-plan/.system_generated/logs");
-        let logs_b = temp.path().join("brain/conv-fallback/.system_generated/logs");
-        let logs_sub = temp.path().join("brain/conv-subagent/.system_generated/logs");
+        let logs_b = temp
+            .path()
+            .join("brain/conv-fallback/.system_generated/logs");
+        let logs_sub = temp
+            .path()
+            .join("brain/conv-subagent/.system_generated/logs");
         fs::create_dir_all(&logs_a).expect("logs a");
         fs::create_dir_all(&logs_b).expect("logs b");
         fs::create_dir_all(&logs_sub).expect("logs sub");
@@ -683,5 +723,25 @@ mod tests {
             Some("Fallback title from prompt")
         );
         assert_eq!(fallback_thread.project, None);
+    }
+
+    #[test]
+    fn rewind_step_index_does_not_count_as_compaction() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let logs = temp.path().join("brain/conv-rewind/.system_generated/logs");
+        fs::create_dir_all(&logs).expect("logs dir");
+        let content = concat!(
+            "{\"step_index\":16,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-01T08:14:00Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":2562,\"cache_read_tokens\":30622,\"output_tokens\":200}\n",
+            "{\"step_index\":17,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-01T08:18:00Z\",\"content\":\"first attempt\"}\n",
+            "{\"step_index\":24,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-01T08:19:00Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":15000,\"cache_read_tokens\":35829,\"output_tokens\":200}\n",
+            "{\"step_index\":17,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-01T08:19:40Z\",\"content\":\"rewound attempt\"}\n",
+            "{\"step_index\":18,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-01T08:19:45Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":3389,\"cache_read_tokens\":33185,\"output_tokens\":365}\n"
+        );
+        fs::write(logs.join("transcript.jsonl"), content).expect("transcript file");
+
+        let result = scan_source(temp.path()).expect("should scan");
+        let breakdown = analyze_thread_breakdown(temp.path(), &result.threads[0])
+            .expect("breakdown should exist");
+        assert_eq!(breakdown.compaction_count, 0);
     }
 }
