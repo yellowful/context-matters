@@ -1,6 +1,6 @@
 [package]
 name = "context-matters"
-version = "0.1.2"
+version = "0.2.0"
 description = "A local, read-only macOS context window monitor for AI agents (Codex & Antigravity)"
 license = "MIT"
 authors = ["Context Matters contributors"]
