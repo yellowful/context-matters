@@ -29,6 +29,7 @@ Context Matters 是 macOS 上的本機 AI Agent Context Window 監看工具，�
   - 主視窗、macOS 選單列、快速面板、明暗／跟隨系統外觀
   - 名稱、專案、模型、路徑與完整 ID 搜尋（支援 `Cmd+K` 快速聚焦、`Esc` 關閉設定）
   - 單鍵複製對話 ID、固定追蹤對話
+  - 於對話詳情匯出對話為 **Markdown（`.md`）** 或 **JSON（`.json`）**，並可勾選是否將工具呼叫與輸出納入 `<details>` 折疊區塊
   - 檔案 watcher（300ms debounce、2 秒最大等待）與手動重新掃描
 - **打包與測試**：
   - 提供 macOS `.app` 打包腳本（`scripts/bundle-macos.sh`）

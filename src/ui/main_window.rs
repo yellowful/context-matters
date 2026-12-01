@@ -4,7 +4,10 @@ use crate::ui::{
     thread_detail::render_thread_detail,
 };
 use context_matters::{
-    domain::{CompactRisk, SourceKind, SourceState, Theme as AppTheme},
+    domain::{
+        CompactRisk, ExportFormat, SourceKind, SourceState, Theme as AppTheme, ThreadSummary,
+    },
+    export::suggested_filename,
     format::format_percent,
 };
 use gpui::{
@@ -29,6 +32,8 @@ pub struct MainWindow {
     search_input: Entity<InputState>,
     focus_handle: FocusHandle,
     copied_thread_id: Option<String>,
+    export_include_tools: bool,
+    export_status: Option<(String, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,8 +66,62 @@ impl MainWindow {
             search_input,
             focus_handle,
             copied_thread_id: None,
+            export_include_tools: false,
+            export_status: None,
             _subscriptions: vec![model_sub, input_sub],
         }
+    }
+
+    fn export_thread(
+        &mut self,
+        thread: ThreadSummary,
+        format: ExportFormat,
+        cx: &mut Context<Self>,
+    ) {
+        let default_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let suggested = suggested_filename(&thread, format);
+        let path_rx = cx.prompt_for_new_path(&default_dir, Some(&suggested));
+        let state = self.model.read(cx).runtime_state();
+        let include_tools = self.export_include_tools;
+
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = path_rx.await else {
+                return;
+            };
+            let dest_for_write = dest.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    state.export_thread(&thread, format, include_tools, &dest_for_write)
+                })
+                .await;
+
+            let status = match result {
+                Ok(()) => {
+                    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("檔案");
+                    (format!("已匯出：{name}"), false)
+                }
+                Err(err) => (format!("匯出失敗：{}", err.message), true),
+            };
+            let status_for_clear = status.clone();
+            let _ = this.update(cx, |this, cx| {
+                this.export_status = Some(status);
+                cx.notify();
+            });
+
+            if !status_for_clear.1 {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.export_status.as_ref() == Some(&status_for_clear) {
+                        this.export_status = None;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn copy_thread_id(&mut self, thread_id: String, cx: &mut Context<Self>) {
@@ -405,6 +464,18 @@ impl Render for MainWindow {
             let on_copy_id = cx.listener(move |this, _: &(), _window, cx| {
                 this.copy_thread_id(thread_id_for_copy.clone(), cx);
             });
+            let on_toggle_include_tools = cx.listener(|this, checked: &bool, _window, cx| {
+                this.export_include_tools = *checked;
+                cx.notify();
+            });
+            let thread_for_md = thread.clone();
+            let on_export_md = cx.listener(move |this, _: &(), _window, cx| {
+                this.export_thread(thread_for_md.clone(), ExportFormat::Markdown, cx);
+            });
+            let thread_for_json = thread.clone();
+            let on_export_json = cx.listener(move |this, _: &(), _window, cx| {
+                this.export_thread(thread_for_json.clone(), ExportFormat::Json, cx);
+            });
             div()
                 .id("detail-scroll")
                 .flex_1()
@@ -414,12 +485,23 @@ impl Render for MainWindow {
                     selected_breakdown.as_ref(),
                     is_pinned,
                     is_copied,
+                    self.export_include_tools,
+                    self.export_status.as_ref(),
                     compact_threshold,
                     move |_window, cx| {
                         model_handle.update(cx, |m, cx| m.toggle_pin(thread_id.clone(), cx));
                     },
                     move |window, cx| {
                         on_copy_id(&(), window, cx);
+                    },
+                    move |checked, window, cx| {
+                        on_toggle_include_tools(&checked, window, cx);
+                    },
+                    move |window, cx| {
+                        on_export_md(&(), window, cx);
+                    },
+                    move |window, cx| {
+                        on_export_json(&(), window, cx);
                     },
                     cx,
                 ))

@@ -8,6 +8,15 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- **對話匯出功能（Markdown 與 JSON）**：
+  - 於對話詳情操作列新增 **「匯出 Markdown」** 與 **「匯出 JSON」** 按鈕，透過 macOS 原生儲存對話框下載
+  - 新增 **「包含工具呼叫」** 勾選框（預設不勾選）：未勾選時 Markdown 只保留純 User / Assistant 對話；勾選時將工具呼叫與輸出放入 `<details>` 折疊區塊
+  - 支援解析 **Codex** rollout 與 **Antigravity** transcript 完整對話訊息（含 `step_index` 重試去重）
+
 ## [0.1.1] - 2026-11-30
 
 ### Changed

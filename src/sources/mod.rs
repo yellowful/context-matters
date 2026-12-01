@@ -1,7 +1,7 @@
 mod antigravity;
 mod codex;
 
-use crate::domain::{AppError, ContextBreakdown, SourceKind, ThreadSummary};
+use crate::domain::{AppError, ContextBreakdown, ConversationMessage, SourceKind, ThreadSummary};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,17 @@ pub fn analyze_thread_breakdown(
     match kind {
         SourceKind::Codex => codex::analyze_thread_breakdown(root, thread),
         SourceKind::Antigravity => antigravity::analyze_thread_breakdown(root, thread),
+    }
+}
+
+pub fn load_thread_messages(
+    kind: SourceKind,
+    root: &Path,
+    thread: &ThreadSummary,
+) -> Result<Vec<ConversationMessage>, AppError> {
+    match kind {
+        SourceKind::Codex => codex::load_thread_messages(root, thread),
+        SourceKind::Antigravity => antigravity::load_thread_messages(root, thread),
     }
 }
 

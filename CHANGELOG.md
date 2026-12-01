@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- **Conversation Export (Markdown & JSON)**:
+  - Added **Export Markdown** and **Export JSON** buttons in the Thread Detail action bar using the native macOS save dialog
+  - Added an **Include tool calls** checkbox (unchecked by default): when unchecked, Markdown exports contain clean User / Assistant messages; when checked, tool calls and outputs are included inside collapsible `<details>` blocks
+  - Added full transcript message extraction for both **Codex** rollouts and **Antigravity** transcripts (with `step_index` rewind deduplication)
+
 ## [0.1.1] - 2026-11-30
 
 ### Changed

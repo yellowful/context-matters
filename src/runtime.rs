@@ -1,10 +1,14 @@
 use crate::{
     domain::{
-        AppError, CompactRisk, ContextBreakdown, Preferences, SourceKind, SourceState,
-        SourceStatus, Theme, ThreadPage, ThreadSummary,
+        AppError, CompactRisk, ContextBreakdown, ExportFormat, Preferences, SourceKind,
+        SourceState, SourceStatus, Theme, ThreadPage, ThreadSummary,
     },
+    export::{build_export, render_json, render_markdown},
     index::Store,
-    sources::{analyze_thread_breakdown, detect_default_root, scan_source, watch_path},
+    sources::{
+        analyze_thread_breakdown, detect_default_root, load_thread_messages, scan_source,
+        watch_path,
+    },
 };
 use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -242,6 +246,30 @@ impl AppState {
             .root_for(thread.source)
             .map(str::to_owned)?;
         analyze_thread_breakdown(thread.source, std::path::Path::new(&root_str), thread)
+    }
+
+    pub fn export_thread(
+        &self,
+        thread: &ThreadSummary,
+        format: ExportFormat,
+        include_tools: bool,
+        dest: &std::path::Path,
+    ) -> Result<(), AppError> {
+        let root_str = self
+            .preferences()
+            .root_for(thread.source)
+            .map(str::to_owned)
+            .ok_or_else(|| AppError::new("source_missing", "找不到此對話對應的資料目錄。"))?;
+        let root = std::path::Path::new(&root_str);
+        let messages = load_thread_messages(thread.source, root, thread)?;
+        let breakdown = analyze_thread_breakdown(thread.source, root, thread);
+        let export = build_export(thread, breakdown, messages);
+        let content = match format {
+            ExportFormat::Markdown => render_markdown(&export, include_tools),
+            ExportFormat::Json => render_json(&export)?,
+        };
+        fs::write(dest, content)?;
+        Ok(())
     }
 
     pub fn set_source_root(

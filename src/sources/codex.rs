@@ -1,5 +1,8 @@
 use crate::{
-    domain::{AppError, ContextBreakdown, Quality, SourceKind, ThreadSummary},
+    domain::{
+        AppError, ContextBreakdown, ConversationMessage, ConversationRole, Quality, SourceKind,
+        ThreadSummary, ToolCallEntry,
+    },
     sources::{
         compute_avg_tokens_per_turn, estimate_json_value_tokens, is_compaction_drop,
         normalize_breakdown, ScanResult,
@@ -309,12 +312,10 @@ fn usage_order(left: &UsageCandidate, right: &UsageCandidate) -> Ordering {
         .then_with(|| left.tie_break.cmp(&right.tie_break))
 }
 
-pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<ContextBreakdown> {
-    let used_tokens = thread.used_tokens?;
-    let context_window = thread.context_window.filter(|w| *w > 0)?;
+fn find_matching_rollouts(root: &Path, thread_id: &str) -> Vec<PathBuf> {
     let sessions = root.join("sessions");
     if !sessions.is_dir() {
-        return None;
+        return Vec::new();
     }
 
     let mut matching_files = Vec::new();
@@ -326,14 +327,186 @@ pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<C
         if !entry.file_type().is_file() || !is_rollout(entry.path()) {
             continue;
         }
-        if rollout_matches_thread(entry.path(), &thread.id) {
+        if rollout_matches_thread(entry.path(), thread_id) {
             matching_files.push(entry.path().to_path_buf());
         }
     }
+    matching_files.sort();
+    matching_files
+}
+
+fn extract_text_from_value(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.trim().to_owned(),
+        Value::Array(items) => {
+            let mut parts = Vec::new();
+            for item in items {
+                if let Some(text) = item.get("text").and_then(Value::as_str) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_owned());
+                    }
+                } else if let Some(s) = item.as_str() {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_owned());
+                    }
+                }
+            }
+            parts.join("\n\n")
+        }
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                text.trim().to_owned()
+            } else {
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+pub fn load_thread_messages(
+    root: &Path,
+    thread: &ThreadSummary,
+) -> Result<Vec<ConversationMessage>, AppError> {
+    let matching_files = find_matching_rollouts(root, &thread.id);
+    if matching_files.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut messages: Vec<ConversationMessage> = Vec::new();
+    let mut pending_reasoning: Option<String> = None;
+
+    for path in matching_files {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            let Ok(read) = reader.read_until(b'\n', &mut buffer) else {
+                break;
+            };
+            if read == 0 || !buffer.ends_with(b"\n") {
+                break;
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
+                continue;
+            };
+            if value.get("type").and_then(Value::as_str) != Some("response_item") {
+                continue;
+            }
+            let timestamp = value
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let payload = &value["payload"];
+            match payload.get("type").and_then(Value::as_str) {
+                Some("message") => {
+                    let role = match payload.get("role").and_then(Value::as_str) {
+                        Some("user") => ConversationRole::User,
+                        Some("assistant") => ConversationRole::Assistant,
+                        Some("system") | Some("developer") => ConversationRole::System,
+                        _ => continue,
+                    };
+                    let content = extract_text_from_value(&payload["content"]);
+                    let reasoning = if role == ConversationRole::Assistant {
+                        pending_reasoning.take()
+                    } else {
+                        None
+                    };
+                    if content.is_empty() && reasoning.is_none() {
+                        continue;
+                    }
+                    messages.push(ConversationMessage {
+                        role,
+                        timestamp,
+                        content,
+                        reasoning,
+                        tool_name: None,
+                        tool_calls: Vec::new(),
+                    });
+                }
+                Some("reasoning") => {
+                    let summary = extract_text_from_value(&payload["summary"]);
+                    if !summary.is_empty() {
+                        match pending_reasoning.as_mut() {
+                            Some(existing) => {
+                                existing.push_str("\n\n");
+                                existing.push_str(&summary);
+                            }
+                            None => pending_reasoning = Some(summary),
+                        }
+                    }
+                }
+                Some("function_call" | "custom_tool_call") => {
+                    let name = payload
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_owned();
+                    let arguments = payload
+                        .get("arguments")
+                        .or_else(|| payload.get("input"))
+                        .map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                        })
+                        .filter(|s| !s.trim().is_empty());
+                    let entry = ToolCallEntry { name, arguments };
+                    if let Some(last) = messages
+                        .last_mut()
+                        .filter(|m| m.role == ConversationRole::Assistant)
+                    {
+                        last.tool_calls.push(entry);
+                    } else {
+                        messages.push(ConversationMessage {
+                            role: ConversationRole::Assistant,
+                            timestamp,
+                            content: String::new(),
+                            reasoning: pending_reasoning.take(),
+                            tool_name: None,
+                            tool_calls: vec![entry],
+                        });
+                    }
+                }
+                Some("function_call_output" | "custom_tool_call_output") => {
+                    let tool_name = payload
+                        .get("name")
+                        .or_else(|| payload.get("call_id"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    let content = extract_text_from_value(&payload["output"]);
+                    if content.is_empty() {
+                        continue;
+                    }
+                    messages.push(ConversationMessage {
+                        role: ConversationRole::Tool,
+                        timestamp,
+                        content,
+                        reasoning: None,
+                        tool_name,
+                        tool_calls: Vec::new(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(messages)
+}
+
+pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<ContextBreakdown> {
+    let used_tokens = thread.used_tokens?;
+    let context_window = thread.context_window.filter(|w| *w > 0)?;
+    let matching_files = find_matching_rollouts(root, &thread.id);
     if matching_files.is_empty() {
         return None;
     }
-    matching_files.sort();
 
     let mut raw_conversation = 0_u64;
     let mut raw_tool_outputs = 0_u64;

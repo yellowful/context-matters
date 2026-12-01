@@ -58,7 +58,8 @@ pub enum CompactRisk {
     Imminent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ContextBreakdown {
     pub system_and_tools_tokens: u64,
     pub conversation_tokens: u64,
@@ -66,6 +67,81 @@ pub struct ContextBreakdown {
     pub total_tokens: u64,
     pub context_window: u64,
     pub compaction_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Markdown,
+    Json,
+}
+
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            ExportFormat::Markdown => "md",
+            ExportFormat::Json => "json",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExportFormat::Markdown => "Markdown",
+            ExportFormat::Json => "JSON",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationRole {
+    User,
+    Assistant,
+    Tool,
+    System,
+}
+
+impl ConversationRole {
+    pub fn heading(self) -> &'static str {
+        match self {
+            ConversationRole::User => "User",
+            ConversationRole::Assistant => "Assistant",
+            ConversationRole::Tool => "Tool",
+            ConversationRole::System => "System",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallEntry {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationMessage {
+    pub role: ConversationRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationExport {
+    pub exported_at: String,
+    pub thread: ThreadSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<ContextBreakdown>,
+    pub messages: Vec<ConversationMessage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

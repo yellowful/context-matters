@@ -194,6 +194,10 @@ impl MonitorModel {
         .detach();
     }
 
+    pub fn runtime_state(&self) -> AppState {
+        self.state.clone()
+    }
+
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
         cx.notify();

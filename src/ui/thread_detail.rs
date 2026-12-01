@@ -1,10 +1,11 @@
 use context_matters::{
-    domain::{CompactRisk, ContextBreakdown, Quality, SourceKind, ThreadSummary},
+    domain::{CompactRisk, ContextBreakdown, ExportFormat, Quality, SourceKind, ThreadSummary},
     format::{format_compact_tokens, format_number, format_percent, format_time},
 };
 use gpui::{div, prelude::*, px, relative, rgb, App, SharedString, Styled, Window};
 use gpui_component::{
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     h_flex,
     progress::Progress,
     v_flex, ActiveTheme, Sizable, StyledExt,
@@ -25,9 +26,14 @@ pub fn render_thread_detail(
     breakdown: Option<&ContextBreakdown>,
     pinned: bool,
     copied: bool,
+    include_tools: bool,
+    export_status: Option<&(String, bool)>,
     compact_threshold: f64,
     on_toggle_pin: impl Fn(&mut Window, &mut App) + 'static,
     on_copy_id: impl Fn(&mut Window, &mut App) + 'static,
+    on_toggle_include_tools: impl Fn(bool, &mut Window, &mut App) + 'static,
+    on_export_md: impl Fn(&mut Window, &mut App) + 'static,
+    on_export_json: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -196,7 +202,52 @@ pub fn render_thread_detail(
                     )
                 }),
         )
-        .child(div().mt_2().child(pin_button.small()))
+        .child(
+            v_flex()
+                .gap_2()
+                .mt_2()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(pin_button.small())
+                        .child(
+                            Button::new("export-markdown")
+                                .small()
+                                .label(format!("匯出 {}", ExportFormat::Markdown.label()))
+                                .on_click(move |_, window, cx| on_export_md(window, cx)),
+                        )
+                        .child(
+                            Button::new("export-json")
+                                .small()
+                                .label(format!("匯出 {}", ExportFormat::Json.label()))
+                                .on_click(move |_, window, cx| on_export_json(window, cx)),
+                        )
+                        .child(
+                            div().ml_2().child(
+                                Checkbox::new("export-include-tools")
+                                    .checked(include_tools)
+                                    .label("包含工具呼叫")
+                                    .on_click(move |checked, window, cx| {
+                                        on_toggle_include_tools(*checked, window, cx);
+                                    }),
+                            ),
+                        ),
+                )
+                .when_some(export_status, |this, (msg, is_error)| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(if *is_error {
+                                theme.danger_foreground
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(msg.clone()),
+                    )
+                }),
+        )
 }
 
 fn render_context_usage_card(

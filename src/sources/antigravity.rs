@@ -1,5 +1,8 @@
 use crate::{
-    domain::{AppError, ContextBreakdown, Quality, SourceKind, ThreadSummary},
+    domain::{
+        AppError, ContextBreakdown, ConversationMessage, ConversationRole, Quality, SourceKind,
+        ThreadSummary, ToolCallEntry,
+    },
     sources::{
         compute_avg_tokens_per_turn, estimate_json_value_tokens, is_compaction_drop,
         normalize_breakdown, ScanResult,
@@ -12,7 +15,7 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{BufRead, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -360,25 +363,195 @@ fn scan_transcript(
     }))
 }
 
-pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<ContextBreakdown> {
-    let used_tokens = thread.used_tokens?;
-    let context_window = thread.context_window.filter(|w| *w > 0)?;
+fn find_transcript_path(root: &Path, thread_id: &str) -> Option<PathBuf> {
     let logs_dir = root
         .join("brain")
-        .join(&thread.id)
+        .join(thread_id)
         .join(".system_generated")
         .join("logs");
     let full_path = logs_dir.join("transcript_full.jsonl");
-    let path = if full_path.is_file() {
-        full_path
-    } else {
-        let compact_path = logs_dir.join("transcript.jsonl");
-        if compact_path.is_file() {
-            compact_path
-        } else {
-            return None;
+    if full_path.is_file() {
+        return Some(full_path);
+    }
+    let compact_path = logs_dir.join("transcript.jsonl");
+    if compact_path.is_file() {
+        return Some(compact_path);
+    }
+    None
+}
+
+fn value_to_display_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.trim().to_owned(),
+        Value::Array(items) => {
+            let mut parts = Vec::new();
+            for item in items {
+                let text = value_to_display_text(item);
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+            }
+            parts.join("\n\n")
         }
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                text.trim().to_owned()
+            } else {
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+fn parse_antigravity_tool_calls(value: &Value) -> Vec<ToolCallEntry> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
     };
+    let mut calls = Vec::new();
+    for item in items {
+        let name = item
+            .get("name")
+            .or_else(|| item.pointer("/function/name"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool")
+            .to_owned();
+        let arguments = item
+            .get("arguments")
+            .or_else(|| item.get("args"))
+            .or_else(|| item.pointer("/function/arguments"))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            })
+            .filter(|s| !s.trim().is_empty());
+        calls.push(ToolCallEntry { name, arguments });
+    }
+    calls
+}
+
+pub fn load_thread_messages(
+    root: &Path,
+    thread: &ThreadSummary,
+) -> Result<Vec<ConversationMessage>, AppError> {
+    let Some(path) = find_transcript_path(root, &thread.id) else {
+        return Ok(Vec::new());
+    };
+    let file = File::open(&path)?;
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+
+    let mut steps: Vec<(Option<u64>, ConversationMessage)> = Vec::new();
+
+    loop {
+        buffer.clear();
+        let read = reader.read_until(b'\n', &mut buffer)?;
+        if read == 0 || !buffer.ends_with(b"\n") {
+            break;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
+            continue;
+        };
+        let step_index = value.get("step_index").and_then(Value::as_u64);
+        if let Some(idx) = step_index {
+            if steps
+                .last()
+                .and_then(|(s, _)| *s)
+                .is_some_and(|last_idx| idx <= last_idx)
+            {
+                steps.retain(|(s, _)| s.is_none_or(|prev_idx| prev_idx < idx));
+            }
+        }
+
+        let timestamp = value
+            .get("timestamp")
+            .or_else(|| value.get("created_at"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+
+        let entry_type = value.get("type").and_then(Value::as_str);
+        let message = match entry_type {
+            Some("USER_INPUT") => {
+                let content = value_to_display_text(&value["content"]);
+                if content.is_empty() {
+                    None
+                } else {
+                    Some(ConversationMessage {
+                        role: ConversationRole::User,
+                        timestamp,
+                        content,
+                        reasoning: None,
+                        tool_name: None,
+                        tool_calls: Vec::new(),
+                    })
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                let content = value
+                    .get("response")
+                    .or_else(|| value.get("content"))
+                    .map(value_to_display_text)
+                    .unwrap_or_default();
+                let reasoning = value
+                    .get("thinking")
+                    .map(value_to_display_text)
+                    .filter(|s| !s.is_empty());
+                let tool_calls = value
+                    .get("tool_calls")
+                    .map(parse_antigravity_tool_calls)
+                    .unwrap_or_default();
+                if content.is_empty() && reasoning.is_none() && tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(ConversationMessage {
+                        role: ConversationRole::Assistant,
+                        timestamp,
+                        content,
+                        reasoning,
+                        tool_name: None,
+                        tool_calls,
+                    })
+                }
+            }
+            Some(other) if other.contains("TOOL") || other.contains("COMMAND") => {
+                let tool_name = value
+                    .get("tool_name")
+                    .or_else(|| value.get("name"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or_else(|| Some(other.to_owned()));
+                let content = value
+                    .get("output")
+                    .or_else(|| value.get("result"))
+                    .or_else(|| value.get("content"))
+                    .map(value_to_display_text)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| serde_json::to_string_pretty(&value).unwrap_or_default());
+                Some(ConversationMessage {
+                    role: ConversationRole::Tool,
+                    timestamp,
+                    content,
+                    reasoning: None,
+                    tool_name,
+                    tool_calls: Vec::new(),
+                })
+            }
+            _ => None,
+        };
+
+        if let Some(msg) = message {
+            steps.push((step_index, msg));
+        }
+    }
+
+    Ok(steps.into_iter().map(|(_, msg)| msg).collect())
+}
+
+pub fn analyze_thread_breakdown(root: &Path, thread: &ThreadSummary) -> Option<ContextBreakdown> {
+    let used_tokens = thread.used_tokens?;
+    let context_window = thread.context_window.filter(|w| *w > 0)?;
+    let path = find_transcript_path(root, &thread.id)?;
 
     let file = File::open(&path).ok()?;
     let mut reader = BufReader::new(file);

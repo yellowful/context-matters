@@ -29,6 +29,7 @@ Context Matters is a local AI Agent Context Window monitor for macOS, currently 
   - Main window, macOS menu bar, quick panel, and Light / Dark / System appearance modes
   - Search by name, project, model, path, and full ID (`Cmd+K` to focus search, `Esc` to close Settings)
   - One-click thread ID copy and pinned thread tracking
+  - Export conversations from Thread Detail as **Markdown (`.md`)** or **JSON (`.json`)**, with an optional toggle to include tool calls and outputs in collapsible `<details>` blocks
   - Filesystem watcher (300ms debounce, 2s max wait) and manual rescan
 - **Packaging & Testing**:
   - macOS `.app` bundling script (`scripts/bundle-macos.sh`)
