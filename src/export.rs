@@ -190,6 +190,7 @@ mod tests {
             id: "thread-123456".to_owned(),
             source: SourceKind::Codex,
             model: Some("gpt-5.4".to_owned()),
+            plan_model: None,
             title: title.map(ToOwned::to_owned),
             cwd: Some("/Users/dev/project".to_owned()),
             project: Some("project".to_owned()),
@@ -202,6 +203,8 @@ mod tests {
             observed_at: Some("2026-12-01T10:00:00Z".to_owned()),
             rollout_count: 1,
             avg_tokens_per_turn: Some(4_000),
+            parent_id: None,
+            subagent_role: None,
         }
     }
 

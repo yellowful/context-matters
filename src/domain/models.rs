@@ -152,6 +152,8 @@ pub struct ThreadSummary {
     pub source: SourceKind,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub plan_model: Option<String>,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub project: Option<String>,
@@ -165,9 +167,16 @@ pub struct ThreadSummary {
     pub rollout_count: u32,
     #[serde(default)]
     pub avg_tokens_per_turn: Option<u64>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub subagent_role: Option<String>,
 }
 
 impl ThreadSummary {
+    pub fn is_subagent(&self) -> bool {
+        self.parent_id.is_some()
+    }
     pub fn estimated_turns_to_threshold(&self, threshold_percent: f64) -> Option<u32> {
         let used = self.used_tokens?;
         let window = self.context_window?;
@@ -429,6 +438,7 @@ mod tests {
             id: "t-1".to_owned(),
             source: SourceKind::Codex,
             model: None,
+            plan_model: None,
             title: Some("Test".to_owned()),
             cwd: None,
             project: None,
@@ -441,6 +451,8 @@ mod tests {
             observed_at: None,
             rollout_count: 1,
             avg_tokens_per_turn: avg,
+            parent_id: None,
+            subagent_role: None,
         }
     }
 

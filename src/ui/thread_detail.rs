@@ -11,6 +11,8 @@ use gpui_component::{
     v_flex, ActiveTheme, Sizable, StyledExt,
 };
 
+use std::rc::Rc;
+
 fn quality_label(quality: &Quality) -> &'static str {
     match quality {
         Quality::Available => "available",
@@ -29,6 +31,12 @@ pub fn render_thread_detail(
     include_tools: bool,
     export_status: Option<&(String, bool)>,
     compact_threshold: f64,
+    parent_title: Option<&str>,
+    subagents: &[ThreadSummary],
+    subagents_collapsed: bool,
+    on_back_to_parent: impl Fn(&mut Window, &mut App) + 'static,
+    on_toggle_subagents: impl Fn(&mut Window, &mut App) + 'static,
+    on_select_subagent: impl Fn(String, &mut Window, &mut App) + 'static,
     on_toggle_pin: impl Fn(&mut Window, &mut App) + 'static,
     on_copy_id: impl Fn(&mut Window, &mut App) + 'static,
     on_toggle_include_tools: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -51,11 +59,25 @@ pub fn render_thread_detail(
         (Some(avg), None) => format!("每輪約 +{} tokens", format_number(Some(avg))),
         (None, _) => "尚無足夠輪次估算消耗速率".to_owned(),
     };
-    let title = thread
-        .title
+    let title = if parent_title.is_some() {
+        thread
+            .subagent_role
+            .clone()
+            .or_else(|| thread.title.clone())
+            .unwrap_or_else(|| "Subagent".to_owned())
+    } else {
+        thread
+            .title
+            .clone()
+            .unwrap_or_else(|| "未命名對話".to_owned())
+    };
+    let subagent_label = thread
+        .subagent_role
         .clone()
-        .unwrap_or_else(|| "未命名對話".to_owned());
+        .or_else(|| thread.title.clone())
+        .unwrap_or_else(|| "Subagent".to_owned());
     let cwd = thread.cwd.clone().unwrap_or_else(|| "路徑未知".to_owned());
+    let on_select_subagent = Rc::new(on_select_subagent);
 
     let pin_button = if pinned {
         Button::new("toggle-pin")
@@ -69,10 +91,29 @@ pub fn render_thread_detail(
     };
 
     v_flex()
-        .size_full()
+        .w_full()
         .max_w(px(720.0))
         .gap_4()
         .p_6()
+        .when_some(parent_title, |this, parent| {
+            let breadcrumb_label = format!("← {parent} / {subagent_label}");
+            this.child(
+                div()
+                    .id("subagent-breadcrumb")
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme.secondary)
+                    .hover(|s| s.bg(theme.accent))
+                    .cursor_pointer()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(theme.foreground)
+                    .truncate()
+                    .on_click(move |_, window, cx| on_back_to_parent(window, cx))
+                    .child(breadcrumb_label),
+            )
+        })
         .child(
             div()
                 .text_xs()
@@ -82,7 +123,9 @@ pub fn render_thread_detail(
                 } else {
                     theme.muted_foreground
                 })
-                .child(if pinned {
+                .child(if parent_title.is_some() {
+                    "Subagent 詳情"
+                } else if pinned {
                     "固定追蹤中"
                 } else {
                     "對話詳情"
@@ -187,11 +230,18 @@ pub fn render_thread_detail(
                         thread.rollout_count,
                         quality_label(&thread.quality)
                     ),
-                    SourceKind::Antigravity => format!(
-                        "來源：Antigravity · 模型 {} · 品質 {}",
-                        thread.model.as_deref().unwrap_or("未知"),
-                        quality_label(&thread.quality)
-                    ),
+                    SourceKind::Antigravity => {
+                        let quality = quality_label(&thread.quality);
+                        match (thread.plan_model.as_deref(), thread.model.as_deref()) {
+                            (Some(plan), Some(exec)) if plan != exec => format!(
+                                "來源：Antigravity · 模型 {plan} (Plan) → {exec} (Exec) · 品質 {quality}"
+                            ),
+                            _ => format!(
+                                "來源：Antigravity · 模型 {} · 品質 {quality}",
+                                thread.model.as_deref().unwrap_or("未知")
+                            ),
+                        }
+                    }
                 })
                 .child(format!("消耗速率：{burn_rate_text}"))
                 .when(over_window, |this| {
@@ -248,6 +298,16 @@ pub fn render_thread_detail(
                     )
                 }),
         )
+        .when(parent_title.is_none() && !subagents.is_empty(), |this| {
+            this.child(render_subagents_card(
+                subagents,
+                subagents_collapsed,
+                compact_threshold,
+                on_toggle_subagents,
+                on_select_subagent,
+                cx,
+            ))
+        })
 }
 
 fn render_context_usage_card(
@@ -414,4 +474,138 @@ fn stat_card(label: &'static str, value: impl Into<SharedString>, cx: &App) -> i
                 .text_color(theme.foreground)
                 .child(value.into()),
         )
+}
+
+fn render_subagents_card(
+    subagents: &[ThreadSummary],
+    collapsed: bool,
+    compact_threshold: f64,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+    on_select: Rc<impl Fn(String, &mut Window, &mut App) + 'static>,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let chevron_glyph = if collapsed { "▶" } else { "▼" };
+    let header_label = format!("Subagents ({})", subagents.len());
+
+    v_flex()
+        .gap_2()
+        .mt_2()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .id("subagents-card-header")
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| on_toggle(window, cx))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .w(px(16.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .text_color(theme.foreground)
+                                .child(chevron_glyph),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme.foreground)
+                                .child(header_label),
+                        ),
+                ),
+        )
+        .when(!collapsed, |card| {
+            card.child(v_flex().gap_1().children(subagents.iter().map(|sub| {
+                let sub_id = sub.id.clone();
+                let on_select = Rc::clone(&on_select);
+                let label = sub
+                    .subagent_role
+                    .clone()
+                    .or_else(|| sub.title.clone())
+                    .unwrap_or_else(|| "Subagent".to_owned());
+                let percent = sub.estimated_percent.unwrap_or(0.0).clamp(0.0, 100.0) as f32;
+                let risk = sub.compact_risk(compact_threshold);
+                let bar_color = match risk {
+                    CompactRisk::Imminent => theme.danger_foreground,
+                    CompactRisk::Warning => theme.warning_foreground,
+                    CompactRisk::Safe => theme.primary,
+                };
+                let pct_color = match risk {
+                    CompactRisk::Imminent => theme.danger_foreground,
+                    CompactRisk::Warning => theme.warning_foreground,
+                    CompactRisk::Safe => theme.muted_foreground,
+                };
+                let tokens_text = sub
+                    .used_tokens
+                    .map(|u| format!("~{}", format_compact_tokens(u)))
+                    .unwrap_or_else(|| "--".to_owned());
+                let pct_text = format_percent(sub.estimated_percent);
+
+                h_flex()
+                    .id(SharedString::from(format!("subagent-row-{}", sub.id)))
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.accent))
+                    .on_click(move |_, window, cx| on_select(sub_id.clone(), window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(theme.secondary)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative((percent / 100.0).clamp(0.0, 1.0)))
+                                    .bg(bar_color),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tokens_text),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pct_color)
+                            .when(risk == CompactRisk::Imminent, |d| d.font_semibold())
+                            .child(pct_text),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("›"),
+                    )
+            })))
+        })
 }

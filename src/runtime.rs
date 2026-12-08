@@ -85,7 +85,7 @@ impl AppState {
                     SourceState::NotConfigured
                 },
                 root,
-                thread_count: threads.len(),
+                thread_count: threads.iter().filter(|t| !t.is_subagent()).count(),
                 scanned_files: 0,
                 unreadable_files: 0,
                 last_scan_at: None,
@@ -171,32 +171,41 @@ impl AppState {
             .threads
             .into_iter()
             .filter(|thread| {
-                query.is_empty()
-                    || thread.id.to_lowercase().contains(&query)
-                    || thread
-                        .title
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&query)
-                    || thread
-                        .cwd
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&query)
-                    || thread
-                        .project
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&query)
-                    || thread
-                        .model
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&query)
+                if query.is_empty() {
+                    !thread.is_subagent()
+                } else {
+                    thread.id.to_lowercase().contains(&query)
+                        || thread
+                            .title
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&query)
+                        || thread
+                            .subagent_role
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&query)
+                        || thread
+                            .cwd
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&query)
+                        || thread
+                            .project
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&query)
+                        || thread
+                            .model
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&query)
+                }
             })
             .collect();
         let items = matches.iter().skip(offset).take(limit).cloned().collect();
@@ -217,6 +226,22 @@ impl AppState {
             .threads
             .into_iter()
             .find(|thread| thread.id == thread_id)
+    }
+
+    pub fn subagents_for(&self, source: SourceKind, parent_id: &str) -> Vec<ThreadSummary> {
+        let mut subagents: Vec<ThreadSummary> = self
+            .snapshot_for(source)
+            .threads
+            .into_iter()
+            .filter(|thread| thread.parent_id.as_deref() == Some(parent_id))
+            .collect();
+        subagents.sort_by(|left, right| {
+            right
+                .last_event_at
+                .cmp(&left.last_event_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        subagents
     }
 
     pub fn pinned_thread(&self) -> Option<ThreadSummary> {
@@ -455,7 +480,7 @@ fn rescan_inner(inner: &Arc<Inner>, source: SourceKind) -> Result<(), AppError> 
             snapshot.status = SourceStatus {
                 root: Some(root_str),
                 state: SourceState::Ready,
-                thread_count: snapshot.threads.len(),
+                thread_count: snapshot.threads.iter().filter(|t| !t.is_subagent()).count(),
                 scanned_files: result.scanned_files,
                 unreadable_files: result.unreadable_files,
                 last_scan_at: Some(Utc::now().to_rfc3339()),
@@ -543,4 +568,101 @@ fn evaluate_compact_alerts(
         }
     }
     alerts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Quality;
+
+    fn make_thread(
+        id: &str,
+        title: Option<&str>,
+        parent_id: Option<&str>,
+        subagent_role: Option<&str>,
+        last_event_at: &str,
+    ) -> ThreadSummary {
+        ThreadSummary {
+            id: id.to_owned(),
+            source: SourceKind::Antigravity,
+            model: Some("gemini-4-neon-low".to_owned()),
+            plan_model: None,
+            title: title.map(str::to_owned),
+            cwd: None,
+            project: Some("context-matters".to_owned()),
+            last_event_at: last_event_at.to_owned(),
+            quality: Quality::Available,
+            used_tokens: Some(10_000),
+            context_window: Some(1_000_000),
+            estimated_percent: Some(1.0),
+            estimated_remaining: Some(990_000),
+            observed_at: Some(last_event_at.to_owned()),
+            rollout_count: 1,
+            avg_tokens_per_turn: None,
+            parent_id: parent_id.map(str::to_owned),
+            subagent_role: subagent_role.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn list_threads_hides_subagents_when_query_empty_and_subagents_for_sorts_desc() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let store = Store::open(&temp.path().join("cache.db")).expect("open store");
+        let prefs = Preferences {
+            active_source: SourceKind::Antigravity,
+            ..Preferences::default()
+        };
+        let mut cached = HashMap::new();
+        cached.insert(
+            SourceKind::Antigravity,
+            vec![
+                make_thread(
+                    "main-1",
+                    Some("Main Task"),
+                    None,
+                    None,
+                    "2026-12-08T02:00:00Z",
+                ),
+                make_thread(
+                    "sub-old",
+                    Some("Old sub"),
+                    Some("main-1"),
+                    Some("Codebase Researcher"),
+                    "2026-12-08T02:01:00Z",
+                ),
+                make_thread(
+                    "sub-new",
+                    Some("New sub"),
+                    Some("main-1"),
+                    Some("Test Runner"),
+                    "2026-12-08T02:05:00Z",
+                ),
+            ],
+        );
+
+        let state = AppState::new(store, prefs, cached, Arc::new(|_| {}));
+
+        assert_eq!(
+            state
+                .snapshot_for(SourceKind::Antigravity)
+                .status
+                .thread_count,
+            1
+        );
+
+        let page = state.list_threads("", None, 50).expect("list main");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "main-1");
+
+        let search = state
+            .list_threads("researcher", None, 50)
+            .expect("search role");
+        assert_eq!(search.items.len(), 1);
+        assert_eq!(search.items[0].id, "sub-old");
+
+        let subs = state.subagents_for(SourceKind::Antigravity, "main-1");
+        assert_eq!(subs.len(), 2);
+        assert_eq!(subs[0].id, "sub-new");
+        assert_eq!(subs[1].id, "sub-old");
+    }
 }

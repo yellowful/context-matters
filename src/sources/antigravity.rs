@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -32,7 +32,7 @@ struct UsageCandidate {
 struct ConversationSummaryMeta {
     title: Option<String>,
     cwd: Option<String>,
-    is_subagent: bool,
+    parent_id: Option<String>,
 }
 
 pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
@@ -42,6 +42,7 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
     let mut scanned_files = 0;
     let mut unreadable_files = 0;
     let mut items = Vec::new();
+    let mut subagent_roles: HashMap<String, String> = HashMap::new();
 
     let entries = fs::read_dir(&brain_dir)
         .map_err(|_| AppError::new("source_unreadable", "brain 目錄無法讀取。"))?;
@@ -58,9 +59,6 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
             continue;
         }
         let meta = db_meta.get(&conversation_id);
-        if meta.is_some_and(|m| m.is_subagent) {
-            continue;
-        }
         let transcript_path = entry
             .path()
             .join(".system_generated")
@@ -70,10 +68,25 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
             continue;
         }
         scanned_files += 1;
-        match scan_transcript(&conversation_id, &transcript_path, meta) {
+        match scan_transcript(
+            &conversation_id,
+            &transcript_path,
+            meta,
+            &mut subagent_roles,
+        ) {
             Ok(Some(summary)) => items.push(summary),
             Ok(None) => {}
             Err(_) => unreadable_files += 1,
+        }
+    }
+
+    for item in &mut items {
+        if item.is_subagent() {
+            if let Some(role) = subagent_roles.get(&item.id) {
+                item.subagent_role = Some(role.clone());
+            } else if item.subagent_role.is_none() {
+                item.subagent_role = item.title.clone();
+            }
         }
     }
 
@@ -137,19 +150,22 @@ fn load_conversation_metadata(db_path: &Path) -> HashMap<String, ConversationSum
     };
 
     let mut metadata = HashMap::new();
-    for (id, raw_title, raw_workspace_uris, parent_id, nesting_depth) in rows.flatten() {
+    for (id, raw_title, raw_workspace_uris, raw_parent_id, _nesting_depth) in rows.flatten() {
         let title = {
             let trimmed = raw_title.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         };
         let cwd = parse_first_workspace_path(&raw_workspace_uris);
-        let is_subagent = !parent_id.trim().is_empty() || nesting_depth > 0;
+        let parent_id = {
+            let trimmed = raw_parent_id.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
         metadata.insert(
             id,
             ConversationSummaryMeta {
                 title,
                 cwd,
-                is_subagent,
+                parent_id,
             },
         );
     }
@@ -211,13 +227,17 @@ fn scan_transcript(
     conversation_id: &str,
     path: &Path,
     meta: Option<&ConversationSummaryMeta>,
+    subagent_roles: &mut HashMap<String, String>,
 ) -> Result<Option<ThreadSummary>, AppError> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut buffer = Vec::new();
     let mut offset = 0_u64;
     let mut title: Option<String> = meta.and_then(|m| m.title.clone());
+    let mut parent_id: Option<String> = meta.and_then(|m| m.parent_id.clone());
+    let mut pending_subagent_roles: VecDeque<(Option<String>, String)> = VecDeque::new();
     let mut last_event_at = String::new();
+    let mut plan_model: Option<String> = None;
     let mut usage: Option<UsageCandidate> = None;
     let mut usage_history: Vec<(String, u64, u64)> = Vec::new();
     let mut had_parse_error = false;
@@ -253,6 +273,16 @@ fn scan_transcript(
         }
 
         let entry_type = value.get("type").and_then(Value::as_str);
+        let step_index = value.get("step_index").and_then(Value::as_u64);
+
+        if parent_id.is_none()
+            && step_index == Some(0)
+            && matches!(entry_type, Some("SYSTEM_MESSAGE") | Some("USER_INPUT"))
+        {
+            if let Some(content) = value.get("content").and_then(Value::as_str) {
+                parent_id = extract_sender_parent_id(content);
+            }
+        }
 
         if title.is_none() && entry_type == Some("USER_INPUT") {
             if let Some(content) = value.get("content").and_then(Value::as_str) {
@@ -261,6 +291,34 @@ fn scan_transcript(
         }
 
         if entry_type == Some("PLANNER_RESPONSE") {
+            if let Some(tool_calls) = value.get("tool_calls").and_then(Value::as_array) {
+                for call in tool_calls {
+                    let name = call
+                        .get("name")
+                        .or_else(|| call.pointer("/function/name"))
+                        .and_then(Value::as_str);
+                    if name == Some("exit_plan_mode") {
+                        if let Some(m) = value
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            plan_model = Some(m.to_owned());
+                        }
+                    }
+                    if name == Some("invoke_subagent") {
+                        let call_id = call
+                            .get("id")
+                            .or_else(|| call.get("call_id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        if let Some(role) = extract_invoke_subagent_role(call) {
+                            pending_subagent_roles.push_back((call_id, role));
+                        }
+                    }
+                }
+            }
             let input_tokens = value.get("input_tokens").and_then(Value::as_u64);
             let cache_read_tokens = value
                 .get("cache_read_tokens")
@@ -294,6 +352,26 @@ fn scan_transcript(
                     .unwrap_or(true)
                 {
                     usage = Some(candidate);
+                }
+            }
+        } else if !pending_subagent_roles.is_empty() && entry_type != Some("USER_INPUT") {
+            if let Some(conv_id) = extract_conversation_id_from_tool_result(&value) {
+                let result_call_id = value
+                    .get("tool_call_id")
+                    .or_else(|| value.get("call_id"))
+                    .and_then(Value::as_str);
+                let matched_role = if let Some(cid) = result_call_id {
+                    pending_subagent_roles
+                        .iter()
+                        .position(|(pending_id, _)| pending_id.as_deref() == Some(cid))
+                        .and_then(|idx| pending_subagent_roles.remove(idx))
+                        .map(|(_, role)| role)
+                } else {
+                    None
+                }
+                .or_else(|| pending_subagent_roles.pop_front().map(|(_, role)| role));
+                if let Some(role) = matched_role {
+                    subagent_roles.insert(conv_id, role);
                 }
             }
         }
@@ -348,6 +426,7 @@ fn scan_transcript(
         id: conversation_id.to_owned(),
         source: SourceKind::Antigravity,
         model,
+        plan_model,
         title,
         cwd,
         project,
@@ -360,6 +439,8 @@ fn scan_transcript(
         observed_at,
         rollout_count: 1,
         avg_tokens_per_turn,
+        parent_id,
+        subagent_role: None,
     }))
 }
 
@@ -705,6 +786,93 @@ fn extract_title_from_user_input(content: &str) -> Option<String> {
     Some(truncated)
 }
 
+fn extract_sender_parent_id(content: &str) -> Option<String> {
+    let idx = content.find("sender=")?;
+    let rest = &content[idx + "sender=".len()..];
+    let token: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !matches!(c, ']' | '"' | '\'' | ',' | ')'))
+        .collect();
+    let trimmed = token.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn extract_invoke_subagent_role(call: &Value) -> Option<String> {
+    let args = call
+        .get("arguments")
+        .or_else(|| call.get("args"))
+        .or_else(|| call.pointer("/function/arguments"))?;
+    let parsed: Value;
+    let obj = match args {
+        Value::Object(map) => map,
+        Value::String(s) => {
+            parsed = serde_json::from_str(s).ok()?;
+            parsed.as_object()?
+        }
+        _ => return None,
+    };
+    obj.get("Role")
+        .or_else(|| obj.get("role"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn extract_conversation_id_from_value(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(id) = map
+                .get("conversationId")
+                .or_else(|| map.get("conversation_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(id.to_owned());
+            }
+            for key in ["output", "result", "content", "data"] {
+                if let Some(child) = map.get(key) {
+                    if let Some(found) = extract_conversation_id_from_value(child) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        Value::String(s) => {
+            if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                if let Some(found) = extract_conversation_id_from_value(&parsed) {
+                    return Some(found);
+                }
+            }
+            for marker in ["\"conversationId\":", "conversationId:", "conversationId="] {
+                if let Some(idx) = s.find(marker) {
+                    let rest = s[idx + marker.len()..].trim_start();
+                    let rest = rest.strip_prefix('"').unwrap_or(rest);
+                    let token: String = rest
+                        .chars()
+                        .take_while(|c| {
+                            !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ']' | ')')
+                        })
+                        .collect();
+                    let trimmed = token.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(extract_conversation_id_from_value),
+        _ => None,
+    }
+}
+
+fn extract_conversation_id_from_tool_result(value: &Value) -> Option<String> {
+    extract_conversation_id_from_value(value)
+}
+
 fn usage_order(left: &UsageCandidate, right: &UsageCandidate) -> Ordering {
     left.timestamp
         .cmp(&right.timestamp)
@@ -796,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_metadata_from_conversation_summaries_db_and_filters_subagents() {
+    fn loads_metadata_from_conversation_summaries_db_and_links_subagents() {
         let temp = tempfile::tempdir().expect("temp dir");
         let logs_a = temp.path().join("brain/conv-plan/.system_generated/logs");
         let logs_b = temp
@@ -868,8 +1036,8 @@ mod tests {
         drop(conn);
 
         let result = scan_source(temp.path()).expect("should scan");
-        assert_eq!(result.scanned_files, 2);
-        assert_eq!(result.threads.len(), 2);
+        assert_eq!(result.scanned_files, 3);
+        assert_eq!(result.threads.len(), 3);
 
         let plan_thread = result
             .threads
@@ -885,6 +1053,7 @@ mod tests {
             Some("/Users/ricardo/my projects/context-matters")
         );
         assert_eq!(plan_thread.project.as_deref(), Some("context-matters"));
+        assert!(!plan_thread.is_subagent());
 
         let fallback_thread = result
             .threads
@@ -896,6 +1065,51 @@ mod tests {
             Some("Fallback title from prompt")
         );
         assert_eq!(fallback_thread.project, None);
+        assert!(!fallback_thread.is_subagent());
+
+        let subagent_thread = result
+            .threads
+            .iter()
+            .find(|t| t.id == "conv-subagent")
+            .expect("conv-subagent");
+        assert!(subagent_thread.is_subagent());
+        assert_eq!(subagent_thread.parent_id.as_deref(), Some("conv-plan"));
+        assert_eq!(subagent_thread.subagent_role.as_deref(), Some("Child task"));
+    }
+
+    #[test]
+    fn links_subagent_via_system_message_and_parent_invoke_subagent_role() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let parent_logs = temp.path().join("brain/parent-1/.system_generated/logs");
+        let child_logs = temp.path().join("brain/child-1/.system_generated/logs");
+        fs::create_dir_all(&parent_logs).expect("parent logs");
+        fs::create_dir_all(&child_logs).expect("child logs");
+
+        let parent_content = concat!(
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-08T01:00:00Z\",\"content\":\"<USER_REQUEST>\\nImplement feature\\n</USER_REQUEST>\"}\n",
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T01:00:05Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":10000,\"cache_read_tokens\":0,\"output_tokens\":200,\"tool_calls\":[{\"id\":\"call-1\",\"name\":\"invoke_subagent\",\"arguments\":\"{\\\"Role\\\":\\\"Codebase Researcher\\\",\\\"TypeName\\\":\\\"research\\\",\\\"Prompt\\\":\\\"check files\\\"}\"}]}\n",
+            "{\"step_index\":2,\"type\":\"TOOL_RESULT\",\"created_at\":\"2026-12-08T01:00:06Z\",\"tool_call_id\":\"call-1\",\"output\":\"{\\\"conversationId\\\":\\\"child-1\\\"}\"}\n"
+        );
+        fs::write(parent_logs.join("transcript.jsonl"), parent_content).expect("parent transcript");
+
+        let child_content = concat!(
+            "{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"created_at\":\"2026-12-08T01:00:06Z\",\"content\":\"[Message] timestamp=2026-12-08T01:00:06Z sender=parent-1 priority=HIGH content=check files\"}\n",
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T01:00:10Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":5000,\"cache_read_tokens\":1000,\"output_tokens\":100}\n"
+        );
+        fs::write(child_logs.join("transcript.jsonl"), child_content).expect("child transcript");
+
+        let result = scan_source(temp.path()).expect("should scan");
+        assert_eq!(result.threads.len(), 2);
+
+        let child = result
+            .threads
+            .iter()
+            .find(|t| t.id == "child-1")
+            .expect("child-1");
+        assert!(child.is_subagent());
+        assert_eq!(child.parent_id.as_deref(), Some("parent-1"));
+        assert_eq!(child.subagent_role.as_deref(), Some("Codebase Researcher"));
+        assert_eq!(child.used_tokens, Some(6_100));
     }
 
     #[test]
@@ -916,5 +1130,26 @@ mod tests {
         let breakdown = analyze_thread_breakdown(temp.path(), &result.threads[0])
             .expect("breakdown should exist");
         assert_eq!(breakdown.compaction_count, 0);
+    }
+
+    #[test]
+    fn detects_plan_execute_handoff_model() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let logs = temp
+            .path()
+            .join("brain/conv-plan-exec/.system_generated/logs");
+        fs::create_dir_all(&logs).expect("logs dir");
+        let content = concat!(
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-08T01:00:00Z\",\"content\":\"<USER_REQUEST>\\nPlan and execute\\n</USER_REQUEST>\"}\n",
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T01:00:05Z\",\"model\":\"gemini-4-neon-low\",\"input_tokens\":10000,\"cache_read_tokens\":0,\"output_tokens\":200,\"tool_calls\":[{\"id\":\"call-1\",\"name\":\"exit_plan_mode\",\"arguments\":\"{}\"}]}\n",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T01:01:00Z\",\"model\":\"gemini-4-hydrogen-low\",\"input_tokens\":12000,\"cache_read_tokens\":5000,\"output_tokens\":300}\n"
+        );
+        fs::write(logs.join("transcript.jsonl"), content).expect("transcript file");
+
+        let result = scan_source(temp.path()).expect("should scan");
+        assert_eq!(result.threads.len(), 1);
+        let thread = &result.threads[0];
+        assert_eq!(thread.plan_model.as_deref(), Some("gemini-4-neon-low"));
+        assert_eq!(thread.model.as_deref(), Some("gemini-4-hydrogen-low"));
     }
 }

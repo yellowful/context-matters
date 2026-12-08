@@ -18,10 +18,14 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement,
     switch::Switch,
     v_flex, ActiveTheme, Disableable, Sizable, StyledExt,
 };
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 actions!(main_window, [FocusSearch, CloseSettings]);
 
@@ -34,6 +38,8 @@ pub struct MainWindow {
     copied_thread_id: Option<String>,
     export_include_tools: bool,
     export_status: Option<(String, bool)>,
+    collapsed_projects: HashSet<String>,
+    subagents_collapsed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -68,6 +74,8 @@ impl MainWindow {
             copied_thread_id: None,
             export_include_tools: false,
             export_status: None,
+            collapsed_projects: HashSet::new(),
+            subagents_collapsed: false,
             _subscriptions: vec![model_sub, input_sub],
         }
     }
@@ -182,6 +190,145 @@ impl MainWindow {
     ) {
         self.model.update(cx, |m, cx| m.close_settings(cx));
     }
+
+    fn toggle_project_collapsed(&mut self, project: &str, cx: &mut Context<Self>) {
+        if !self.collapsed_projects.remove(project) {
+            self.collapsed_projects.insert(project.to_owned());
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_thread_row(
+        &self,
+        thread: &ThreadSummary,
+        row_id_prefix: &str,
+        selected_id: Option<&str>,
+        pinned_source: SourceKind,
+        pinned_id: Option<&str>,
+        active_source: SourceKind,
+        compact_threshold: f64,
+        show_project_subtitle: bool,
+        subagent_count: usize,
+        subagent_risk: CompactRisk,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let id = thread.id.clone();
+        let is_selected = selected_id == Some(id.as_str());
+        let is_pinned = pinned_source == active_source && pinned_id == Some(id.as_str());
+        let title = if thread.is_subagent() {
+            thread
+                .subagent_role
+                .clone()
+                .or_else(|| thread.title.clone())
+                .unwrap_or_else(|| "Subagent".to_owned())
+        } else {
+            thread
+                .title
+                .clone()
+                .unwrap_or_else(|| "未命名對話".to_owned())
+        };
+        let subtitle = if thread.is_subagent() {
+            "Subagent".to_owned()
+        } else if show_project_subtitle {
+            thread
+                .project
+                .clone()
+                .or_else(|| thread.model.clone())
+                .unwrap_or_else(|| match active_source {
+                    SourceKind::Codex => "未知專案".to_owned(),
+                    SourceKind::Antigravity => "Antigravity".to_owned(),
+                })
+        } else {
+            thread
+                .model
+                .clone()
+                .unwrap_or_else(|| active_source.display_name().to_owned())
+        };
+        let percent = format_percent(thread.estimated_percent);
+        let risk = thread.compact_risk(compact_threshold);
+        let percent_color = match risk {
+            CompactRisk::Imminent => theme.danger_foreground,
+            CompactRisk::Warning => theme.warning_foreground,
+            CompactRisk::Safe => theme.muted_foreground,
+        };
+        let sub_badge_color = match subagent_risk {
+            CompactRisk::Imminent => theme.danger_foreground,
+            CompactRisk::Warning => theme.warning_foreground,
+            CompactRisk::Safe => theme.muted_foreground,
+        };
+
+        div()
+            .id(SharedString::from(format!("{row_id_prefix}-{id}")))
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(if is_selected {
+                theme.accent
+            } else {
+                theme.transparent
+            })
+            .hover(|s| s.bg(theme.accent))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.model
+                    .update(cx, |m, cx| m.select_thread(id.clone(), cx));
+            }))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(theme.foreground)
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .when(is_pinned, |row| {
+                                row.child(div().text_xs().text_color(theme.primary).child("●"))
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(div().truncate().child(subtitle))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(subagent_count > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .px_1()
+                                                .rounded_sm()
+                                                .bg(theme.secondary)
+                                                .text_xs()
+                                                .text_color(sub_badge_color)
+                                                .child(format!("{subagent_count} sub")),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_color(percent_color)
+                                            .when(risk == CompactRisk::Imminent, |d| {
+                                                d.font_semibold()
+                                            })
+                                            .child(percent),
+                                    ),
+                            ),
+                    ),
+            )
+    }
 }
 
 impl Focusable for MainWindow {
@@ -204,12 +351,32 @@ impl Render for MainWindow {
         let active_source = model.active_source();
         let visible_sources = model.preferences.enabled_sources_ordered();
         let selected_id = model.selected_id.clone();
-        let selected = model.selected_thread().cloned();
+        let selected_main = model.selected_thread().cloned();
+        let active_detail = model.active_detail_thread();
+        let is_viewing_subagent = model.active_subagent_id.is_some()
+            && active_detail
+                .as_ref()
+                .is_some_and(|t| model.active_subagent_id.as_deref() == Some(t.id.as_str()));
+        let selected_subagents = model.subagents_for_selected();
         let pinned_id = model.preferences.pinned_thread_id.clone();
         let pinned_source = model.preferences.pinned_source.unwrap_or(SourceKind::Codex);
         let current_theme = model.preferences.theme.clone();
         let notifications_enabled = model.preferences.notifications_enabled;
         let compact_threshold = model.preferences.compact_threshold_for(active_source);
+
+        let subagent_stats: HashMap<String, (usize, CompactRisk)> = threads
+            .iter()
+            .filter(|t| !t.is_subagent())
+            .map(|t| {
+                let subs = model.subagents_for_thread(&t.id);
+                let max_risk = subs
+                    .iter()
+                    .map(|s| s.compact_risk(compact_threshold))
+                    .max()
+                    .unwrap_or(CompactRisk::Safe);
+                (t.id.clone(), (subs.len(), max_risk))
+            })
+            .collect();
 
         let status_left = if matches!(status.state, SourceState::Indexing) {
             "索引建立中…".to_owned()
@@ -330,96 +497,216 @@ impl Render for MainWindow {
                         .child(err),
                 )
             })
-            .child(
-                v_flex()
+            .child({
+                let mut list = v_flex()
                     .id("thread-list")
                     .flex_1()
                     .overflow_y_scroll()
                     .p_2()
-                    .gap_1()
-                    .children(threads.into_iter().map(|thread| {
-                        let id = thread.id.clone();
-                        let is_selected = selected_id.as_deref() == Some(id.as_str());
-                        let is_pinned = pinned_source == active_source
-                            && pinned_id.as_deref() == Some(id.as_str());
-                        let title = thread
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| "未命名對話".to_owned());
-                        let subtitle = thread
+                    .gap_1();
+
+                if query.is_empty() {
+                    if pinned_source == active_source {
+                        if let Some(pin_id) = pinned_id.as_deref() {
+                            if let Some(pinned_thread) = threads.iter().find(|t| t.id == pin_id) {
+                                let (sub_count, sub_risk) = subagent_stats
+                                    .get(&pinned_thread.id)
+                                    .copied()
+                                    .unwrap_or((0, CompactRisk::Safe));
+                                list = list
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .pt_1()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(theme.primary)
+                                            .child("已固定"),
+                                    )
+                                    .child(self.render_thread_row(
+                                        pinned_thread,
+                                        "pinned-thread",
+                                        selected_id.as_deref(),
+                                        pinned_source,
+                                        pinned_id.as_deref(),
+                                        active_source,
+                                        compact_threshold,
+                                        true,
+                                        sub_count,
+                                        sub_risk,
+                                        cx,
+                                    ));
+                            }
+                        }
+                    }
+
+                    let mut grouped: HashMap<String, Vec<ThreadSummary>> = HashMap::new();
+                    for thread in threads {
+                        let key = thread
                             .project
                             .clone()
-                            .or_else(|| thread.model.clone())
-                            .unwrap_or_else(|| match active_source {
-                                SourceKind::Codex => "未知專案".to_owned(),
-                                SourceKind::Antigravity => "Antigravity".to_owned(),
-                            });
-                        let percent = format_percent(thread.estimated_percent);
-                        let risk = thread.compact_risk(compact_threshold);
-                        let percent_color = match risk {
-                            CompactRisk::Imminent => theme.danger_foreground,
-                            CompactRisk::Warning => theme.warning_foreground,
-                            CompactRisk::Safe => theme.muted_foreground,
-                        };
+                            .filter(|p| !p.trim().is_empty())
+                            .unwrap_or_else(|| "未分類專案".to_owned());
+                        grouped.entry(key).or_default().push(thread);
+                    }
+                    let mut groups: Vec<(String, String, Vec<ThreadSummary>)> = grouped
+                        .into_iter()
+                        .map(|(project, items)| {
+                            let newest = items
+                                .iter()
+                                .map(|t| t.last_event_at.as_str())
+                                .max()
+                                .unwrap_or_default()
+                                .to_owned();
+                            (project, newest, items)
+                        })
+                        .collect();
+                    groups.sort_by(|left, right| {
+                        right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0))
+                    });
 
-                        div()
-                            .id(SharedString::from(format!("thread-{}", id)))
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if is_selected {
-                                theme.accent
-                            } else {
-                                theme.transparent
+                    for (project_name, _, group_threads) in groups {
+                        let is_collapsed = self.collapsed_projects.contains(&project_name);
+                        let group_risk = group_threads
+                            .iter()
+                            .map(|t| {
+                                let own_risk = t.compact_risk(compact_threshold);
+                                let sub_risk = subagent_stats
+                                    .get(&t.id)
+                                    .map(|(_, r)| *r)
+                                    .unwrap_or(CompactRisk::Safe);
+                                own_risk.max(sub_risk)
                             })
-                            .hover(|s| s.bg(theme.accent))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.model
-                                    .update(cx, |m, cx| m.select_thread(id.clone(), cx));
-                            }))
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        h_flex()
-                                            .justify_between()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_medium()
-                                                    .text_color(theme.foreground)
-                                                    .truncate()
-                                                    .child(title),
-                                            )
-                                            .when(is_pinned, |row| {
+                            .max()
+                            .unwrap_or(CompactRisk::Safe);
+                        let chevron_glyph = if is_collapsed { "▶" } else { "▼" };
+                        let project_for_toggle = project_name.clone();
+                        let count = group_threads.len();
+
+                        list = list.child(
+                            h_flex()
+                                .id(SharedString::from(format!("project-group-{project_name}")))
+                                .items_center()
+                                .justify_between()
+                                .px_2()
+                                .py_1()
+                                .mt_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.accent))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_project_collapsed(&project_for_toggle, cx);
+                                }))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .w(px(16.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(10.0))
+                                                .text_color(theme.foreground)
+                                                .child(chevron_glyph),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(project_name),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .when(
+                                            is_collapsed && group_risk != CompactRisk::Safe,
+                                            |row| {
+                                                let dot_color = match group_risk {
+                                                    CompactRisk::Imminent => {
+                                                        theme.danger_foreground
+                                                    }
+                                                    CompactRisk::Warning => {
+                                                        theme.warning_foreground
+                                                    }
+                                                    CompactRisk::Safe => theme.muted_foreground,
+                                                };
                                                 row.child(
                                                     div()
                                                         .text_xs()
-                                                        .text_color(theme.primary)
+                                                        .text_color(dot_color)
                                                         .child("●"),
                                                 )
-                                            }),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .justify_between()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(div().truncate().child(subtitle))
-                                            .child(
-                                                div()
-                                                    .text_color(percent_color)
-                                                    .when(risk == CompactRisk::Imminent, |d| {
-                                                        d.font_semibold()
-                                                    })
-                                                    .child(percent),
-                                            ),
-                                    ),
-                            )
-                    })),
-            );
+                                            },
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(count.to_string()),
+                                        ),
+                                ),
+                        );
+
+                        if !is_collapsed {
+                            let mut group_list = v_flex()
+                                .ml_2()
+                                .pl_3()
+                                .border_l_1()
+                                .border_color(theme.border)
+                                .gap_1();
+                            for thread in &group_threads {
+                                let (sub_count, sub_risk) = subagent_stats
+                                    .get(&thread.id)
+                                    .copied()
+                                    .unwrap_or((0, CompactRisk::Safe));
+                                group_list = group_list.child(self.render_thread_row(
+                                    thread,
+                                    "thread",
+                                    selected_id.as_deref(),
+                                    pinned_source,
+                                    pinned_id.as_deref(),
+                                    active_source,
+                                    compact_threshold,
+                                    false,
+                                    sub_count,
+                                    sub_risk,
+                                    cx,
+                                ));
+                            }
+                            list = list.child(group_list);
+                        }
+                    }
+                } else {
+                    for thread in &threads {
+                        let (sub_count, sub_risk) = subagent_stats
+                            .get(&thread.id)
+                            .copied()
+                            .unwrap_or((0, CompactRisk::Safe));
+                        list = list.child(self.render_thread_row(
+                            thread,
+                            "search-thread",
+                            selected_id.as_deref(),
+                            pinned_source,
+                            pinned_id.as_deref(),
+                            active_source,
+                            compact_threshold,
+                            true,
+                            sub_count,
+                            sub_risk,
+                            cx,
+                        ));
+                    }
+                }
+
+                list
+            });
 
         let main_content = if no_source {
             v_flex()
@@ -453,14 +740,26 @@ impl Render for MainWindow {
                         })),
                 )
                 .into_any_element()
-        } else if let Some(thread) = selected {
+        } else if let Some(thread) = active_detail {
             let thread_id = thread.id.clone();
             let thread_id_for_copy = thread.id.clone();
             let is_pinned =
                 pinned_source == active_source && pinned_id.as_deref() == Some(thread_id.as_str());
             let is_copied = self.copied_thread_id.as_deref() == Some(thread_id.as_str());
             let selected_breakdown = self.model.read(cx).selected_breakdown.clone();
+            let parent_title = is_viewing_subagent.then(|| {
+                selected_main
+                    .as_ref()
+                    .and_then(|t| t.title.clone())
+                    .unwrap_or_else(|| "主對話".to_owned())
+            });
+            let model_for_back = self.model.clone();
+            let model_for_select_sub = self.model.clone();
             let model_handle = self.model.clone();
+            let on_toggle_subagents = cx.listener(|this, _: &(), _window, cx| {
+                this.subagents_collapsed = !this.subagents_collapsed;
+                cx.notify();
+            });
             let on_copy_id = cx.listener(move |this, _: &(), _window, cx| {
                 this.copy_thread_id(thread_id_for_copy.clone(), cx);
             });
@@ -479,7 +778,8 @@ impl Render for MainWindow {
             div()
                 .id("detail-scroll")
                 .flex_1()
-                .overflow_y_scroll()
+                .min_h_0()
+                .overflow_y_scrollbar()
                 .child(render_thread_detail(
                     &thread,
                     selected_breakdown.as_ref(),
@@ -488,6 +788,19 @@ impl Render for MainWindow {
                     self.export_include_tools,
                     self.export_status.as_ref(),
                     compact_threshold,
+                    parent_title.as_deref(),
+                    &selected_subagents,
+                    self.subagents_collapsed,
+                    move |_window, cx| {
+                        model_for_back.update(cx, |m, cx| m.select_subagent(None, cx));
+                    },
+                    move |window, cx| {
+                        on_toggle_subagents(&(), window, cx);
+                    },
+                    move |sub_id, _window, cx| {
+                        model_for_select_sub
+                            .update(cx, |m, cx| m.select_subagent(Some(sub_id), cx));
+                    },
                     move |_window, cx| {
                         model_handle.update(cx, |m, cx| m.toggle_pin(thread_id.clone(), cx));
                     },

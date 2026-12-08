@@ -116,6 +116,7 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
                 id: builder.id,
                 source: SourceKind::Codex,
                 model: None,
+                plan_model: None,
                 title,
                 cwd: builder.cwd,
                 project,
@@ -128,6 +129,8 @@ pub fn scan_source(root: &Path) -> Result<ScanResult, AppError> {
                 observed_at,
                 rollout_count: builder.rollout_paths.len() as u32,
                 avg_tokens_per_turn,
+                parent_id: None,
+                subagent_role: None,
             }
         })
         .collect();

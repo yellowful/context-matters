@@ -19,6 +19,7 @@ pub struct MonitorModel {
     pub preferences: Preferences,
     pub threads: Vec<ThreadSummary>,
     pub selected_id: Option<String>,
+    pub active_subagent_id: Option<String>,
     pub selected_breakdown: Option<ContextBreakdown>,
     breakdown_key: Option<(SourceKind, String, Option<String>)>,
     pub query: String,
@@ -33,13 +34,19 @@ impl MonitorModel {
     pub fn new(state: AppState) -> Self {
         let snapshot = state.snapshot();
         let preferences = state.preferences();
-        let selected_id = snapshot.threads.first().map(|t| t.id.clone());
+        let threads: Vec<ThreadSummary> = snapshot
+            .threads
+            .into_iter()
+            .filter(|t| !t.is_subagent())
+            .collect();
+        let selected_id = threads.first().map(|t| t.id.clone());
         Self {
             state,
             status: snapshot.status,
             preferences,
-            threads: snapshot.threads,
+            threads,
             selected_id,
+            active_subagent_id: None,
             selected_breakdown: None,
             breakdown_key: None,
             query: String::new(),
@@ -56,6 +63,26 @@ impl MonitorModel {
     pub fn selected_thread(&self) -> Option<&ThreadSummary> {
         let id = self.selected_id.as_deref()?;
         self.threads.iter().find(|t| t.id == id)
+    }
+
+    pub fn active_detail_thread(&self) -> Option<ThreadSummary> {
+        if let Some(sub_id) = self.active_subagent_id.as_deref() {
+            if let Some(sub) = self.state.get_thread_snapshot(self.active_source(), sub_id) {
+                return Some(sub);
+            }
+        }
+        self.selected_thread().cloned()
+    }
+
+    pub fn subagents_for_selected(&self) -> Vec<ThreadSummary> {
+        let Some(parent_id) = self.selected_id.as_deref() else {
+            return Vec::new();
+        };
+        self.subagents_for_thread(parent_id)
+    }
+
+    pub fn subagents_for_thread(&self, thread_id: &str) -> Vec<ThreadSummary> {
+        self.state.subagents_for(self.active_source(), thread_id)
     }
 
     pub fn pinned_thread(&self) -> Option<ThreadSummary> {
@@ -81,6 +108,7 @@ impl MonitorModel {
                     .is_some_and(|id| self.threads.iter().any(|t| t.id == id));
                 if !still_exists {
                     self.selected_id = self.threads.first().map(|t| t.id.clone());
+                    self.active_subagent_id = None;
                 }
                 self.error = None;
             }
@@ -121,6 +149,7 @@ impl MonitorModel {
                     self.status = snapshot.status;
                     self.loading = matches!(self.status.state, SourceState::Indexing);
                     self.selected_id = None;
+                    self.active_subagent_id = None;
                     self.reload_threads(cx);
                 }
                 cx.emit(ModelChanged::ThemeChanged(theme));
@@ -144,6 +173,7 @@ impl MonitorModel {
         self.status = snapshot.status;
         self.loading = matches!(self.status.state, SourceState::Indexing);
         self.selected_id = None;
+        self.active_subagent_id = None;
         self.error = None;
         self.reload_threads(cx);
     }
@@ -162,12 +192,19 @@ impl MonitorModel {
 
     pub fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected_id = Some(id);
+        self.active_subagent_id = None;
+        self.refresh_selected_breakdown(cx);
+        cx.notify();
+    }
+
+    pub fn select_subagent(&mut self, subagent_id: Option<String>, cx: &mut Context<Self>) {
+        self.active_subagent_id = subagent_id;
         self.refresh_selected_breakdown(cx);
         cx.notify();
     }
 
     pub fn refresh_selected_breakdown(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.selected_thread().cloned() else {
+        let Some(thread) = self.active_detail_thread() else {
             self.selected_breakdown = None;
             self.breakdown_key = None;
             return;
