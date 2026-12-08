@@ -11,7 +11,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     progress::Progress,
-    v_flex, ActiveTheme, Sizable, StyledExt,
+    v_flex, ActiveTheme, IconName, Sizable, StyledExt,
 };
 use std::sync::Arc;
 
@@ -104,7 +104,7 @@ impl Render for QuickPanel {
                                 Button::new("quick-close")
                                     .ghost()
                                     .xsmall()
-                                    .label("×")
+                                    .icon(IconName::Close)
                                     .on_click(|_, window, _cx| {
                                         window.remove_window();
                                     }),

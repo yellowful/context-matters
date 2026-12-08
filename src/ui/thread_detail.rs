@@ -8,7 +8,7 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     progress::Progress,
-    v_flex, ActiveTheme, Sizable, StyledExt,
+    v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt,
 };
 
 use std::rc::Rc;
@@ -34,7 +34,6 @@ pub fn render_thread_detail(
     parent_title: Option<&str>,
     subagents: &[ThreadSummary],
     subagents_collapsed: bool,
-    on_back_to_parent: impl Fn(&mut Window, &mut App) + 'static,
     on_toggle_subagents: impl Fn(&mut Window, &mut App) + 'static,
     on_select_subagent: impl Fn(String, &mut Window, &mut App) + 'static,
     on_toggle_pin: impl Fn(&mut Window, &mut App) + 'static,
@@ -71,11 +70,6 @@ pub fn render_thread_detail(
             .clone()
             .unwrap_or_else(|| "未命名對話".to_owned())
     };
-    let subagent_label = thread
-        .subagent_role
-        .clone()
-        .or_else(|| thread.title.clone())
-        .unwrap_or_else(|| "Subagent".to_owned());
     let cwd = thread.cwd.clone().unwrap_or_else(|| "路徑未知".to_owned());
     let on_select_subagent = Rc::new(on_select_subagent);
 
@@ -95,25 +89,6 @@ pub fn render_thread_detail(
         .max_w(px(720.0))
         .gap_4()
         .p_6()
-        .when_some(parent_title, |this, parent| {
-            let breadcrumb_label = format!("← {parent} / {subagent_label}");
-            this.child(
-                div()
-                    .id("subagent-breadcrumb")
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .bg(theme.secondary)
-                    .hover(|s| s.bg(theme.accent))
-                    .cursor_pointer()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(theme.foreground)
-                    .truncate()
-                    .on_click(move |_, window, cx| on_back_to_parent(window, cx))
-                    .child(breadcrumb_label),
-            )
-        })
         .child(
             div()
                 .text_xs()
@@ -151,14 +126,15 @@ pub fn render_thread_detail(
             cx,
         ))
         .when(risk != CompactRisk::Safe, |this| {
-            let (bg, fg, msg) = match risk {
+            let (bg, fg, msg, show_icon) = match risk {
                 CompactRisk::Imminent => (
                     theme.danger,
                     theme.danger_foreground,
                     format!(
-                        "⚠ 接近 Compact 門檻（{:.0}%），建議開啟新視窗繼續。",
+                        "接近 Compact 門檻（{:.0}%），建議開啟新視窗繼續。",
                         compact_threshold
                     ),
+                    true,
                 ),
                 CompactRisk::Warning => (
                     theme.warning,
@@ -167,11 +143,14 @@ pub fn render_thread_detail(
                         "注意：Context 佔用偏高，接近警戒線（{:.0}%）。",
                         compact_threshold
                     ),
+                    false,
                 ),
                 CompactRisk::Safe => unreachable!(),
             };
             this.child(
-                div()
+                h_flex()
+                    .items_center()
+                    .gap_2()
                     .px_3()
                     .py_2()
                     .rounded_md()
@@ -179,6 +158,9 @@ pub fn render_thread_detail(
                     .text_xs()
                     .font_semibold()
                     .text_color(fg)
+                    .when(show_icon, |row| {
+                        row.child(Icon::new(IconName::TriangleAlert).size(px(14.0)))
+                    })
                     .child(msg),
             )
         })
@@ -220,6 +202,11 @@ pub fn render_thread_detail(
                             Button::new("copy-thread-id")
                                 .ghost()
                                 .xsmall()
+                                .icon(if copied {
+                                    IconName::Check
+                                } else {
+                                    IconName::Copy
+                                })
                                 .label(if copied { "已複製" } else { "複製" })
                                 .on_click(move |_, window, cx| on_copy_id(window, cx)),
                         ),
@@ -485,7 +472,11 @@ fn render_subagents_card(
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
-    let chevron_glyph = if collapsed { "▶" } else { "▼" };
+    let chevron_icon = if collapsed {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronDown
+    };
     let header_label = format!("Subagents ({})", subagents.len());
 
     v_flex()
@@ -501,21 +492,20 @@ fn render_subagents_card(
                 .id("subagents-card-header")
                 .items_center()
                 .justify_between()
+                .px_2()
+                .py_1()
+                .rounded_md()
                 .cursor_pointer()
+                .hover(|s| s.bg(theme.accent))
                 .on_click(move |_, window, cx| on_toggle(window, cx))
                 .child(
                     h_flex()
                         .items_center()
                         .gap_1()
                         .child(
-                            div()
-                                .w(px(16.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(10.0))
-                                .text_color(theme.foreground)
-                                .child(chevron_glyph),
+                            Icon::new(chevron_icon)
+                                .size(px(12.0))
+                                .text_color(theme.foreground),
                         )
                         .child(
                             div()
@@ -589,22 +579,25 @@ fn render_subagents_card(
                     )
                     .child(
                         div()
+                            .w(px(64.0))
+                            .text_right()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(tokens_text),
                     )
                     .child(
                         div()
+                            .w(px(44.0))
+                            .text_right()
                             .text_xs()
                             .text_color(pct_color)
                             .when(risk == CompactRisk::Imminent, |d| d.font_semibold())
                             .child(pct_text),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("›"),
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(12.0))
+                            .text_color(theme.muted_foreground),
                     )
             })))
         })

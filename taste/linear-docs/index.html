@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<!--
+Feels:  ultra-dark obsidian ground, muted slate prose, razor-thin hairlines, quiet precision
+Rules:  - Ground #08090a, surface #1c1c1f; ink #f7f8f8 headings, #d0d6e0 body, #8a8f98 muted
+        - Body 15px/1.60 at 400 (-0.011em); H2 24px/1.33 at 590 (-0.012em); UI 14px at 510 (-0.013em)
+        - Hairlines 1px #23252a (dividers) and #34343a (controls); keycaps use 1px #3e3e44 ring
+        - Prose column 624px centered inside 1024px frame; sidebar 250px left, TOC right
+        - Hover: color 100ms ease, controls 160ms cubic-bezier(.25,.46,.45,.94); zero drop shadows
+Swaps:  Inter (for Inter Variable 510/590 -> 500/600), JetBrains Mono (for Berkeley Mono)
+Avoid:  pure #000/#fff body text, heavy drop shadows on dark, saturated accents outside focus/status
+Note:   source.png is the reference: not committed, remove it before sharing
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taste — Linear Docs (Dark Mode)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --canvas: #141414;
+      --canvas-ink: #8a8a8a;
+      --canvas-ink-strong: #ededed;
+      --canvas-panel: rgba(28, 28, 28, .92);
+      --canvas-line: rgba(255, 255, 255, .1);
+
+      --taste-ground: #08090a;
+      --taste-surface: #141517;
+      --taste-surface-2: #1c1c1f;
+      --taste-ink: #f7f8f8;
+      --taste-ink-body: #d0d6e0;
+      --taste-ink-soft: #8a8f98;
+      --taste-line: #23252a;
+      --taste-line-strong: #34343a;
+      --taste-accent: #5e6ad2;
+      --taste-cta: #e5e5e6;
+      --taste-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --taste-mono: "JetBrains Mono", ui-monospace, monospace;
+      --taste-radius: 8px;
+      --taste-ease: 0.16s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+    }
+  </style>
+  <link rel="stylesheet" href="canvas.css">
+</head>
+<body>
+  <header class="taste-header">
+    <h1>Linear Docs · Dark Mode</h1>
+    <pre class="taste-rules">Feels:  ultra-dark obsidian ground, muted slate prose, razor-thin hairlines, quiet precision
+Rules:  - Ground #08090a, surface #1c1c1f; ink #f7f8f8 headings, #d0d6e0 body, #8a8f98 muted
+        - Body 15px/1.60 at 400 (-0.011em); H2 24px/1.33 at 590 (-0.012em); UI 14px at 510 (-0.013em)
+        - Hairlines 1px #23252a (dividers) and #34343a (controls); keycaps use 1px #3e3e44 ring
+        - Prose column 624px centered inside 1024px frame; sidebar 250px left, TOC right
+        - Hover: color 100ms ease, controls 160ms cubic-bezier(.25,.46,.45,.94); zero drop shadows
+Swaps:  Inter (for Inter Variable 510/590 → 500/600), JetBrains Mono (for Berkeley Mono)
+Avoid:  pure #000/#fff body text, heavy drop shadows on dark, saturated accents outside focus/status
+Note:   source.png is the reference: not committed, remove it before sharing</pre>
+  </header>
+
+  <main id="canvas">
+
+    <template id="source" data-name="Source · linear.app/docs/inbox (1440×900)" data-w="720">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 16px; font-family: var(--taste-sans); }
+        figure { margin: 0; }
+        img { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--taste-line); }
+        figcaption { margin-top: 10px; font-size: 12px; color: var(--taste-ink-soft); }
+      </style>
+      <figure>
+        <img src="source.png" alt="Reference screenshot of linear.app/docs/inbox in dark mode">
+        <figcaption>1440×900 desktop capture · https://linear.app/docs/inbox</figcaption>
+      </figure>
+    </template>
+
+    <template id="palette" data-name="Palette · dark surfaces, ink levels and hairlines" data-w="640">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 24px; font-family: var(--taste-sans); color: var(--taste-ink-body); }
+        .strip { display: flex; height: 48px; border-radius: 8px; overflow: hidden; border: 1px solid var(--taste-line-strong); margin-bottom: 20px; }
+        .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+        .swatch { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--taste-line); background: var(--taste-surface); }
+        .chip { width: 24px; height: 24px; border-radius: 5px; flex-shrink: 0; border: 1px solid rgba(255,255,255,.12); }
+        .meta { min-width: 0; }
+        .hex { font-family: var(--taste-mono); font-size: 12px; color: var(--taste-ink); }
+        .role { font-size: 12px; color: var(--taste-ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      </style>
+      <div class="strip">
+        <div style="flex: 52; background: #08090a;"></div>
+        <div style="flex: 16; background: #141517;"></div>
+        <div style="flex: 12; background: #1c1c1f;"></div>
+        <div style="flex: 7; background: #23252a;"></div>
+        <div style="flex: 6; background: #d0d6e0;"></div>
+        <div style="flex: 4; background: #8a8f98;"></div>
+        <div style="flex: 2; background: #f7f8f8;"></div>
+        <div style="flex: 1; background: #5e6ad2;"></div>
+      </div>
+      <div class="grid">
+        <div class="swatch"><div class="chip" style="background:#08090a"></div><div class="meta"><div class="hex">#08090a</div><div class="role">Ground · page &amp; sidebar</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#141517"></div><div class="meta"><div class="hex">#141517</div><div class="role">Surface · cards &amp; callouts</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#1c1c1f"></div><div class="meta"><div class="hex">#1c1c1f</div><div class="role">Surface 2 · active nav &amp; controls</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#23252a"></div><div class="meta"><div class="hex">#23252a</div><div class="role">Line · 1px structural dividers</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#34343a"></div><div class="meta"><div class="hex">#34343a</div><div class="role">Line strong · control borders</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#f7f8f8"></div><div class="meta"><div class="hex">#f7f8f8</div><div class="role">Ink · headings &amp; active items</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#d0d6e0"></div><div class="meta"><div class="hex">#d0d6e0</div><div class="role">Ink body · 15px prose</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#8a8f98"></div><div class="meta"><div class="hex">#8a8f98</div><div class="role">Ink soft · TOC, muted nav</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#e5e5e6"></div><div class="meta"><div class="hex">#e5e5e6</div><div class="role">CTA fill · high-contrast pill</div></div></div>
+        <div class="swatch"><div class="chip" style="background:#5e6ad2"></div><div class="meta"><div class="hex">#5e6ad2</div><div class="role">Accent · focus ring &amp; status</div></div></div>
+      </div>
+    </template>
+
+    <template id="fonts" data-name="Fonts · primary sans and monospace" data-w="580">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 24px; color: var(--taste-ink-body); font-family: var(--taste-sans); }
+        .row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .card { padding: 18px; border-radius: 8px; border: 1px solid var(--taste-line); background: var(--taste-surface); }
+        .aa { font-size: 42px; line-height: 1; font-weight: 600; color: var(--taste-ink); letter-spacing: -0.025em; margin-bottom: 12px; }
+        .name { font-size: 13px; font-weight: 600; color: var(--taste-ink); margin-bottom: 4px; }
+        .swap { font-size: 12px; color: var(--taste-ink-soft); margin-bottom: 12px; }
+        .alpha { font-size: 13px; line-height: 1.5; color: var(--taste-ink-body); letter-spacing: -0.01em; margin-bottom: 12px; }
+        .weights { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--taste-ink-soft); border-top: 1px solid var(--taste-line); padding-top: 10px; }
+        .mono { font-family: var(--taste-mono); }
+      </style>
+      <div class="row">
+        <div class="card">
+          <div class="aa">Aa</div>
+          <div class="name">Inter (swap for Inter Variable)</div>
+          <div class="swap">UI, headings, prose, keycaps</div>
+          <div class="alpha">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz<br>0123456789</div>
+          <div class="weights">
+            <span style="font-weight:400;color:#d0d6e0">400 · Body prose &amp; TOC links</span>
+            <span style="font-weight:500;color:#d0d6e0">500 (510) · Nav, buttons, keycaps</span>
+            <span style="font-weight:600;color:#f7f8f8">600 (590) · Headings &amp; strong</span>
+          </div>
+        </div>
+        <div class="card mono">
+          <div class="aa" style="font-weight:500">Aa</div>
+          <div class="name">JetBrains Mono (swap for Berkeley Mono)</div>
+          <div class="swap">Inline code, tokens, shortcut keys</div>
+          <div class="alpha">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz<br>0123456789 {} [] () =&gt;</div>
+          <div class="weights">
+            <span style="font-weight:400;color:#d0d6e0">400 · 12.25px/1.30 inline code</span>
+            <span style="font-weight:500;color:#f7f8f8">500 · Token labels &amp; values</span>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <template id="type-scale" data-name="Type scale · docs hierarchy" data-w="620">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 24px; font-family: var(--taste-sans); }
+        .item { padding: 12px 0; border-bottom: 1px solid var(--taste-line); }
+        .item:last-child { border-bottom: none; padding-bottom: 0; }
+        .item:first-child { padding-top: 0; }
+        .label { font-size: 11px; font-family: var(--taste-mono); color: var(--taste-ink-soft); margin-bottom: 4px; }
+      </style>
+      <div class="item">
+        <div class="label">h1 · 600 · 32px/1.25 · -0.02em</div>
+        <div style="font-size:32px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#f7f8f8">Context Routing</div>
+      </div>
+      <div class="item">
+        <div class="label">h2 · 590 · 24px/1.33 · -0.012em</div>
+        <div style="font-size:24px;line-height:1.33;font-weight:600;letter-spacing:-0.012em;color:#f7f8f8">Streamlined triage</div>
+      </div>
+      <div class="item">
+        <div class="label">body · 400 · 15px/1.60 · -0.011em</div>
+        <div style="font-size:15px;line-height:1.60;font-weight:400;letter-spacing:-0.011em;color:#d0d6e0">Route incoming workspace signals into focused queues without losing thread history.</div>
+      </div>
+      <div class="item">
+        <div class="label">ui nav · 510 · 14px/1.50 · -0.013em</div>
+        <div style="font-size:14px;line-height:1.50;font-weight:500;letter-spacing:-0.013em;color:#f7f8f8">Working in Orbit</div>
+      </div>
+      <div class="item">
+        <div class="label">toc link · 400 · 13px/1.50 · 0em</div>
+        <div style="font-size:13px;line-height:1.50;font-weight:400;color:#8a8f98">Display options &amp; filters</div>
+      </div>
+      <div class="item">
+        <div class="label">section label · 510 · 12px/1.40 · 0em</div>
+        <div style="font-size:12px;line-height:1.40;font-weight:500;color:#8a8f98">Getting started</div>
+      </div>
+      <div class="item">
+        <div class="label">code · 400 · 12.25px/1.30 · -0.015em</div>
+        <div style="font-family:var(--taste-mono);font-size:12.25px;line-height:1.30;letter-spacing:-0.015em;color:#f7f8f8;background:#1c1c1f;display:inline-block;padding:2px 6px;border-radius:4px;border:1px solid #23252a">orbit.triage.route()</div>
+      </div>
+    </template>
+
+    <template id="signature" data-name="Signature · dark docs article &amp; embedded preview" data-w="760">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 28px 32px; font-family: var(--taste-sans); color: var(--taste-ink-body); }
+        .crumb { font-size: 13px; color: var(--taste-ink-soft); margin-bottom: 18px; }
+        .crumb span { color: var(--taste-ink); font-weight: 500; }
+        h1 { font-size: 30px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; color: var(--taste-ink); margin: 0 0 12px; }
+        .lead { font-size: 15px; line-height: 1.60; letter-spacing: -0.011em; color: var(--taste-ink-body); margin: 0 0 24px; max-width: 560px; }
+        .preview { position: relative; border-radius: 12px; border: 1px solid var(--taste-line); background: linear-gradient(180deg, #111214 0%, #08090a 100%); padding: 20px; overflow: hidden; }
+        .preview::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 55%, #08090a 100%); pointer-events: none; }
+        .win-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid var(--taste-line); margin-bottom: 12px; }
+        .tabs { display: flex; gap: 6px; }
+        .tab { font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 9999px; color: var(--taste-ink-soft); }
+        .tab.active { background: var(--taste-surface-2); color: var(--taste-ink); border: 1px solid var(--taste-line-strong); }
+        .row { display: flex; align-items: center; justify-content: space-between; padding: 10px 8px; border-radius: 8px; }
+        .row.hl { background: rgba(255,255,255,.04); }
+        .row-left { display: flex; align-items: center; gap: 10px; }
+        .dot { width: 8px; height: 8px; border-radius: 9999px; background: var(--taste-accent); }
+        .dot.muted { background: #3e3e44; }
+        .title { font-size: 13px; font-weight: 500; color: var(--taste-ink); }
+        .sub { font-size: 12px; color: var(--taste-ink-soft); }
+        .time { font-size: 12px; color: var(--taste-ink-soft); font-variant-numeric: tabular-nums; }
+      </style>
+      <div class="crumb">Working in Orbit &nbsp;/&nbsp; <span>Triage Queue</span></div>
+      <h1>Triage Queue</h1>
+      <p class="lead">Triage is your signal hub in Orbit where incoming context updates, mentions, and review requests land in one quiet stream.</p>
+      <div class="preview">
+        <div class="win-head">
+          <div class="tabs">
+            <span class="tab active">Priority 4</span>
+            <span class="tab">Other 12</span>
+          </div>
+          <span class="time">⌘F</span>
+        </div>
+        <div class="row hl">
+          <div class="row-left"><span class="dot"></span><div><div class="title">ORB-412 Refine dark surface contrast</div><div class="sub">Mina assigned this thread to you</div></div></div>
+          <span class="time">1h</span>
+        </div>
+        <div class="row">
+          <div class="row-left"><span class="dot muted"></span><div><div class="title">Context index sync completed</div><div class="sub">Workspace digest · 18 files</div></div></div>
+          <span class="time">4h</span>
+        </div>
+        <div class="row">
+          <div class="row-left"><span class="dot muted"></span><div><div class="title">ORB-398 Keyboard shortcut audit</div><div class="sub">Kenji mentioned you in a note</div></div></div>
+          <span class="time">13h</span>
+        </div>
+      </div>
+    </template>
+
+    <template id="navigation" data-name="Navigation · sidebar tree &amp; active state" data-w="300">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 20px; font-family: var(--taste-sans); }
+        .group { font-size: 12px; font-weight: 500; color: var(--taste-ink-soft); padding: 0 10px 8px; }
+        .nav { display: flex; flex-direction: column; gap: 2px; }
+        a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; font-size: 14px; font-weight: 500; letter-spacing: -0.013em; color: var(--taste-ink-soft); text-decoration: none; transition: color 0.1s ease, background-color var(--taste-ease); }
+        a:hover { color: var(--taste-ink); background: rgba(255,255,255,.04); }
+        a.active { color: var(--taste-ink); background: var(--taste-surface-2); }
+        a:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+        svg { width: 15px; height: 15px; flex-shrink: 0; opacity: .75; }
+        a.active svg { opacity: 1; }
+        @media (prefers-reduced-motion: reduce) { a { transition: none; } }
+      </style>
+      <div class="group">Working in Orbit</div>
+      <nav class="nav">
+        <a href="#triage" class="active">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 9h3.5l1.2 1.5h2.6L10.5 9H14"/></svg>
+          Triage Queue
+        </a>
+        <a href="#notes">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2.5h5.5L13 6v7.5H4z"/></svg>
+          Context Notes
+        </a>
+        <a href="#pulse">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 8h2.5l2-4.5 3 9 2-4.5H14"/></svg>
+          Pulse
+        </a>
+      </nav>
+    </template>
+
+    <template id="controls" data-name="Controls · buttons, search trigger and keycaps" data-w="540">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 24px; font-family: var(--taste-sans); }
+        .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+        .btn-cta { background: var(--taste-cta); color: #08090a; border: 1px solid var(--taste-cta); padding: 7px 14px; border-radius: 9999px; font-size: 13px; font-weight: 500; cursor: pointer; transition: background-color var(--taste-ease), transform 0.12s ease; }
+        .btn-cta:hover { background: #ffffff; }
+        .btn-cta:active { transform: scale(0.98); }
+        .btn-cta:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+        .btn-ghost { display: inline-flex; align-items: center; gap: 8px; background: var(--taste-surface); color: var(--taste-ink-body); border: 1px solid var(--taste-line-strong); padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; transition: border-color var(--taste-ease), color 0.1s ease, background-color var(--taste-ease); }
+        .btn-ghost:hover { color: var(--taste-ink); background: var(--taste-surface-2); border-color: #4a4a52; }
+        .btn-ghost:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+        .search { display: inline-flex; align-items: center; justify-content: space-between; gap: 24px; background: var(--taste-surface); color: var(--taste-ink-soft); border: 1px solid var(--taste-line); padding: 6px 10px; border-radius: 8px; font-size: 13px; cursor: pointer; transition: border-color var(--taste-ease), color 0.1s ease; }
+        .search:hover { border-color: var(--taste-line-strong); color: var(--taste-ink-body); }
+        .search:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+        kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 5px; background: #18191c; color: var(--taste-ink-body); font-family: var(--taste-sans); font-size: 12px; font-weight: 500; letter-spacing: -0.014em; box-shadow: 0 0 0 1px #3e3e44; }
+        @media (prefers-reduced-motion: reduce) { .btn-cta, .btn-ghost, .search { transition: none; } }
+      </style>
+      <div class="row">
+        <button type="button" class="btn-cta">Get started</button>
+        <button type="button" class="btn-ghost">Copy page</button>
+        <button type="button" class="search"><span>Search docs…</span><kbd>⌘K</kbd></button>
+        <kbd>G</kbd>
+        <kbd>I</kbd>
+        <kbd>Shift</kbd>
+      </div>
+    </template>
+
+    <template id="depth" data-name="Depth &amp; Radii · dark surface elevation tiles" data-w="620">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 24px; font-family: var(--taste-sans); }
+        .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+        .tile { padding: 16px; border-radius: 12px; min-height: 84px; display: flex; flex-direction: column; justify-content: space-between; }
+        .name { font-size: 13px; font-weight: 500; color: var(--taste-ink); }
+        .sub { font-family: var(--taste-mono); font-size: 11px; color: var(--taste-ink-soft); }
+      </style>
+      <div class="grid">
+        <div class="tile" style="background:#08090a;border:1px solid #23252a">
+          <div class="name">Ground</div>
+          <div class="sub">#08090a · 1px #23252a</div>
+        </div>
+        <div class="tile" style="background:#141517;border:1px solid #23252a">
+          <div class="name">Surface</div>
+          <div class="sub">#141517 · 1px #23252a</div>
+        </div>
+        <div class="tile" style="background:#1c1c1f;border:1px solid #34343a">
+          <div class="name">Elevated</div>
+          <div class="sub">#1c1c1f · 1px #34343a</div>
+        </div>
+        <div class="tile" style="background:#1c1c1f;border:1px solid rgba(255,255,255,.1)">
+          <div class="name">Overlay</div>
+          <div class="sub">1px white @10%</div>
+        </div>
+      </div>
+    </template>
+
+    <template id="application" data-name="Application · context-matters dark preferences card" data-w="520">
+      <style>
+        :host { display: block; background: var(--taste-ground); padding: 24px; font-family: var(--taste-sans); color: var(--taste-ink-body); }
+        .panel { background: var(--taste-surface); border: 1px solid var(--taste-line); border-radius: 12px; overflow: hidden; }
+        .head { padding: 16px 20px; border-bottom: 1px solid var(--taste-line); display: flex; align-items: center; justify-content: space-between; }
+        .title { font-size: 15px; font-weight: 600; color: var(--taste-ink); letter-spacing: -0.011em; }
+        .badge { font-family: var(--taste-mono); font-size: 11px; color: var(--taste-ink-soft); background: var(--taste-surface-2); border: 1px solid var(--taste-line-strong); padding: 2px 8px; border-radius: 9999px; }
+        .item { padding: 14px 20px; border-bottom: 1px solid var(--taste-line); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+        .item:last-child { border-bottom: none; }
+        .item-title { font-size: 14px; font-weight: 500; color: var(--taste-ink); letter-spacing: -0.013em; margin-bottom: 2px; }
+        .item-desc { font-size: 13px; color: var(--taste-ink-soft); }
+        .toggle { width: 34px; height: 20px; border-radius: 9999px; background: var(--taste-accent); border: none; position: relative; cursor: pointer; flex-shrink: 0; transition: background-color var(--taste-ease); }
+        .toggle::after { content: ""; position: absolute; top: 3px; right: 3px; width: 14px; height: 14px; border-radius: 9999px; background: #f7f8f8; }
+        .toggle.off { background: var(--taste-surface-2); box-shadow: inset 0 0 0 1px var(--taste-line-strong); }
+        .toggle.off::after { right: auto; left: 3px; background: var(--taste-ink-soft); }
+        .toggle:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+        @media (prefers-reduced-motion: reduce) { .toggle { transition: none; } }
+      </style>
+      <div class="panel">
+        <div class="head">
+          <div class="title">Context Indexing</div>
+          <span class="badge">v2.4</span>
+        </div>
+        <div class="item">
+          <div>
+            <div class="item-title">Incremental workspace watch</div>
+            <div class="item-desc">Re-index modified files within 200ms of save</div>
+          </div>
+          <button type="button" class="toggle" aria-label="Toggle incremental watch"></button>
+        </div>
+        <div class="item">
+          <div>
+            <div class="item-title">Strict hairline contrast</div>
+            <div class="item-desc">Use 1px #23252a dividers instead of drop shadows</div>
+          </div>
+          <button type="button" class="toggle off" aria-label="Toggle strict hairline contrast"></button>
+        </div>
+      </div>
+    </template>
+
+  </main>
+  <script src="canvas.js"></script>
+</body>
+</html>

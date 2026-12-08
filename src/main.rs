@@ -128,7 +128,7 @@ fn main() {
         }
     }
 
-    let app = Application::new();
+    let app = Application::new().with_assets(gpui_component_assets::Assets);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());

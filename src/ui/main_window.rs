@@ -20,7 +20,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement,
     switch::Switch,
-    v_flex, ActiveTheme, Disableable, Sizable, StyledExt,
+    v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -188,7 +188,13 @@ impl MainWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model.update(cx, |m, cx| m.close_settings(cx));
+        self.model.update(cx, |m, cx| {
+            if m.settings_open {
+                m.close_settings(cx);
+            } else if m.active_subagent_id.is_some() {
+                m.select_subagent(None, cx);
+            }
+        });
     }
 
     fn toggle_project_collapsed(&mut self, project: &str, cx: &mut Context<Self>) {
@@ -420,6 +426,7 @@ impl Render for MainWindow {
                         Button::new("settings-toggle")
                             .ghost()
                             .small()
+                            .icon(IconName::Settings)
                             .label("設定")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.model.update(cx, |m, cx| m.toggle_settings(cx));
@@ -467,7 +474,7 @@ impl Render for MainWindow {
                                         Button::new("clear-search")
                                             .ghost()
                                             .xsmall()
-                                            .label("×")
+                                            .icon(IconName::Close)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.clear_search(window, cx);
                                             })),
@@ -579,7 +586,11 @@ impl Render for MainWindow {
                             })
                             .max()
                             .unwrap_or(CompactRisk::Safe);
-                        let chevron_glyph = if is_collapsed { "▶" } else { "▼" };
+                        let chevron_icon = if is_collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        };
                         let project_for_toggle = project_name.clone();
                         let count = group_threads.len();
 
@@ -603,14 +614,9 @@ impl Render for MainWindow {
                                         .gap_1()
                                         .overflow_hidden()
                                         .child(
-                                            div()
-                                                .w(px(16.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(10.0))
-                                                .text_color(theme.foreground)
-                                                .child(chevron_glyph),
+                                            Icon::new(chevron_icon)
+                                                .size(px(12.0))
+                                                .text_color(theme.foreground),
                                         )
                                         .child(
                                             div()
@@ -753,7 +759,6 @@ impl Render for MainWindow {
                     .and_then(|t| t.title.clone())
                     .unwrap_or_else(|| "主對話".to_owned())
             });
-            let model_for_back = self.model.clone();
             let model_for_select_sub = self.model.clone();
             let model_handle = self.model.clone();
             let on_toggle_subagents = cx.listener(|this, _: &(), _window, cx| {
@@ -791,9 +796,6 @@ impl Render for MainWindow {
                     parent_title.as_deref(),
                     &selected_subagents,
                     self.subagents_collapsed,
-                    move |_window, cx| {
-                        model_for_back.update(cx, |m, cx| m.select_subagent(None, cx));
-                    },
                     move |window, cx| {
                         on_toggle_subagents(&(), window, cx);
                     },
@@ -844,7 +846,74 @@ impl Render for MainWindow {
                         "請修改或清除搜尋條件。"
                     },
                 ))
+                .child(if query.is_empty() {
+                    h_flex()
+                        .gap_2()
+                        .mt_2()
+                        .child(
+                            Button::new("rescan-empty")
+                                .primary()
+                                .small()
+                                .disabled(loading)
+                                .label(if loading {
+                                    "掃描中…"
+                                } else {
+                                    "重新掃描"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.model.update(cx, |m, cx| m.rescan(cx));
+                                })),
+                        )
+                        .child(
+                            Button::new("open-settings-empty")
+                                .small()
+                                .label("開啟設定")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.model.update(cx, |m, cx| m.toggle_settings(cx));
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    Button::new("clear-search-empty")
+                        .small()
+                        .mt_2()
+                        .label("清除搜尋")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_search(window, cx);
+                        }))
+                        .into_any_element()
+                })
                 .into_any_element()
+        };
+
+        let top_bar_left = if is_viewing_subagent {
+            let parent_label = selected_main
+                .as_ref()
+                .and_then(|t| t.title.clone())
+                .unwrap_or_else(|| "主對話".to_owned());
+            h_flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    Button::new("back-to-parent")
+                        .small()
+                        .icon(IconName::ArrowLeft)
+                        .label("返回主對話")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.model.update(cx, |m, cx| m.select_subagent(None, cx));
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(parent_label),
+                )
+                .into_any_element()
+        } else {
+            div().into_any_element()
         };
 
         let main_pane = v_flex()
@@ -853,12 +922,14 @@ impl Render for MainWindow {
             .bg(theme.background)
             .child(
                 h_flex()
-                    .justify_end()
+                    .justify_between()
                     .items_center()
+                    .gap_3()
                     .px_4()
                     .py_2()
                     .border_b_1()
                     .border_color(theme.border)
+                    .child(top_bar_left)
                     .when(!no_source, |this| {
                         this.child(
                             Button::new("rescan-btn")
@@ -930,7 +1001,7 @@ impl Render for MainWindow {
                             Button::new("close-settings")
                                 .ghost()
                                 .xsmall()
-                                .label("×")
+                                .icon(IconName::Close)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.model.update(cx, |m, cx| m.close_settings(cx));
                                 })),
