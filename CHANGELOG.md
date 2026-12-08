@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- **Project Grouping, Subagent Drill-Down & Plan-Exec Model Display**:
+  - Added project grouping, subagent context drill-down, and Plan-Exec model display in the thread list and detail views
+
+### Changed
+
+- **Linear Docs Dark & Light Theme**:
+  - Refactored dark and light themes based on Linear Docs dark mode taste (`#08090a` ground, `#141517`/`#1c1c1f` surfaces, 1px `#23252a` hairlines, `#5e6ad2` indigo accent, zero drop shadows)
+
 ## [0.2.0] - 2026-12-01
 
 ### Added
